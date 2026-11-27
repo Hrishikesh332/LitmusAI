@@ -1,0 +1,16 @@
+[project]
+name = "vetted-backend"
+version = "1.0.0"
+requires-python = ">=3.12"
+
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+extend-exclude = ["data"]
+
+[tool.ruff.lint]
+select = ["F", "E9", "B", "SIM", "UP", "I"]
+ignore = ["UP007"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
