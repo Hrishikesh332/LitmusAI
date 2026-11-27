@@ -10,11 +10,11 @@ Status = Literal["confirmed", "contradicted", "unverified", "observed"]
 Label = Literal["SOLID", "CAUTION", "HOLLOW"]
 PinState = Literal["looking", "confirmed", "flag", "unverified"]
 SourceKind = Literal["page", "record", "archive", "search", "probe"]
-RunStatus = Literal["running", "done", "failed"]
+RunStatus = Literal["running", "done", "failed", "cancelled"]
 Importance = Literal["high", "medium", "low"]
 Decision = Literal["buy", "buy_with_care", "dont_buy"]
 Flag = Literal["green", "yellow", "red"]
-RiskKind = Literal["breach", "security", "legal", "insolvency", "layoffs", "acquisition", "other"]
+RiskKind = Literal["breach", "security", "legal", "insolvency", "layoffs", "acquisition", "end_of_life", "other"]
 StepState = Literal["waiting", "running", "done", "failed"]
 CheckState = Literal["searching", "reading", "done", "confirmed", "contradicted", "unverified", "flagged", "clear"]
 
@@ -129,6 +129,7 @@ class Claim(BaseModel):
     quote: str
     source_url: str
     concern: bool = False
+    ending: bool = False
 
 
 class Source(BaseModel):
@@ -235,6 +236,9 @@ class Verdict(BaseModel):
     reasons: list[Reason] = Field(default_factory=list)
     prosecution: str = ""
     defense: str = ""
+    provisional: bool = False
+    fact_checked: bool = False
+    corrections: list[str] = Field(default_factory=list)
 
 
 class Link(BaseModel):

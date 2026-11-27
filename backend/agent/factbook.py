@@ -5,6 +5,7 @@ from models import (
     AxisName,
     Check,
     CheckState,
+    Lens,
     Link,
     RiskKind,
     Signal,
@@ -31,33 +32,43 @@ def years_since(moment: datetime) -> float:
     return (datetime.now(UTC) - moment).days / 365.25
 
 
-QUESTIONS = [
-    ("RDAP", "When was the domain registered?"),
-    ("Site availability", "Is the live site still up?"),
-    ("Wayback", "How long has the site been online?"),
-    ("Certificate history", "How long have its certificates been issued?"),
-    ("Certificate", "Which hosts does the company run?"),
-    ("Have I Been Pwned", "Any known data breaches?"),
-    ("NVD", "Any critical vulnerabilities?"),
-    ("GitHub", "Is code still being shipped?"),
-    ("App Store", "Is the mobile app maintained?"),
-    ("DNS", "Is company email protected?"),
-    ("security.txt", "Is there a security contact?"),
-    ("Link check", "Do the site's links work?"),
-    ("Freshness", "When was the last blog or release post?"),
-    ("Login page", "Is there a real login behind the site?"),
-    ("API probe", "Does a live API answer?"),
-    ("Status page", "Is there a public status page?"),
-    ("OpenAPI", "Is the API documented?"),
-    ("package", "Are SDKs published and updated?"),
-    ("Docs map", "How deep is the help center?"),
-    ("Product tour", "Can you see the product?"),
-    ("Sign-up", "Can you sign up yourself?"),
+QUESTIONS: list[tuple[str, str, Lens]] = [
+    ("RDAP", "When was the domain registered?", "business"),
+    ("Site availability", "Is the live site still up?", "product"),
+    ("Wayback", "How long has the site been online?", "business"),
+    ("Certificate history", "How long have its certificates been issued?", "business"),
+    ("Certificate", "Which hosts does the company run?", "product"),
+    ("Have I Been Pwned", "Any known data breaches?", "security"),
+    ("NVD", "Any critical vulnerabilities?", "security"),
+    ("GitHub", "Is code still being shipped?", "product"),
+    ("App Store", "Is the mobile app maintained?", "product"),
+    ("DNS", "Is company email protected?", "security"),
+    ("security.txt", "Is there a security contact?", "security"),
+    ("Security headers", "Does the site use modern security headers?", "security"),
+    ("HTTPS", "Is the site served securely?", "security"),
+    ("Link check", "Do the site's links work?", "technology"),
+    ("Freshness", "When was the last blog or release post?", "product"),
+    ("Stack", "What is the site built with?", "technology"),
+    ("End of life", "Does it run on end-of-life software?", "technology"),
+    ("Rendering", "Can the content be read without JavaScript?", "technology"),
+    ("Login page", "Is there a real login behind the site?", "product"),
+    ("API probe", "Does a live API answer?", "product"),
+    ("Status page", "Is there a public status page?", "product"),
+    ("OpenAPI", "Is the API documented?", "product"),
+    ("package", "Are SDKs published and updated?", "product"),
+    ("Docs map", "How deep is the help center?", "product"),
+    ("Product tour", "Can you see the product?", "product"),
+    ("Sign-up", "Can you sign up yourself?", "product"),
 ]
 
 
 def question_for(title: str) -> str:
-    return next((question for marker, question in QUESTIONS if marker.lower() in title.lower()), title)
+    return next((question for marker, question, _ in QUESTIONS if marker.lower() in title.lower()), title)
+
+
+def lens_for(title: str, axis: AxisName) -> Lens:
+    found = next((lens for marker, _, lens in QUESTIONS if marker.lower() in title.lower()), None)
+    return found or ("security" if axis == "trust" else "product")
 
 
 class FactBook:
@@ -80,8 +91,10 @@ class FactBook:
         title: str = "",
         risk: RiskKind | None = None,
         state: CheckState | None = None,
+        lens: Lens | None = None,
     ) -> None:
         self.ctx.store.put(url, record)
+        lens = lens or lens_for(title, axis)
         signal = Signal(
             id=self.ctx.next_id("S"),
             statement=statement,
@@ -92,6 +105,7 @@ class FactBook:
             status="observed" if tier == "T0" else "confirmed",
             sources=[Source(url=url, title=title, quote=quote, kind=kind)],
             risk=risk,
+            lens=lens,
         )
         self.signals.append(signal)
         self.ctx.handle.emit("signal", signal)
@@ -103,6 +117,7 @@ class FactBook:
                 title=question_for(title),
                 state=state or ("flagged" if flagged else "confirmed"),
                 axis=axis,
+                lens=lens,
                 sources=[Link(url=url, title=title)],
                 outcome=statement,
             )

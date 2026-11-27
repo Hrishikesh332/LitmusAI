@@ -1,5 +1,6 @@
 import asyncio
 import base64
+import re
 import threading
 from collections.abc import AsyncIterator, Callable
 from functools import cache
@@ -9,7 +10,6 @@ from typing import Any, TypeVar
 import claude_agent_sdk
 from claude_agent_sdk import (
     ClaudeAgentOptions,
-    ClaudeSDKError,
     ResultMessage,
     create_sdk_mcp_server,
     query,
@@ -18,13 +18,14 @@ from claude_agent_sdk import (
 from pydantic import BaseModel, ValidationError
 
 from config import settings
-from runs import Tally
+from runs import Budget, Cancelled, Tally
 
 Schema = TypeVar("Schema", bound=BaseModel)
 ToolHandler = Callable[[dict[str, Any]], str]
 Content = list[dict[str, Any]] | str
 
 SERVER_NAME = "taste"
+CANCEL_POLL_SECONDS = 0.5
 WORKSPACE = settings.data_dir / "claude"
 CLI_PATH = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
 SIGN_IN_HINT = (
@@ -36,6 +37,14 @@ gate = threading.Semaphore(settings.model_concurrency)
 
 
 class ModelUnavailable(Exception):
+    pass
+
+
+class OutOfTime(ModelUnavailable):
+    pass
+
+
+class NotSignedIn(Exception):
     pass
 
 
@@ -64,18 +73,24 @@ async def user_turn(content: Content) -> AsyncIterator[dict[str, Any]]:
     }
 
 
-def explain(text: str) -> str:
+def failure(text: str) -> Exception:
     lowered = text.lower()
+    if re.search(r"(rate|usage|hour|weekly)[ -]limit", lowered):
+        return ModelUnavailable(f"Claude Code hit its usage limit: {text[:200]}")
     if "authenticate" in lowered or "login" in lowered or "sign in" in lowered:
-        return SIGN_IN_HINT
-    if "rate limit" in lowered or "usage limit" in lowered:
-        return f"Claude Code hit its usage limit: {text[:200]}"
-    return f"Claude Code failed: {text[:300]}"
+        return NotSignedIn(SIGN_IN_HINT)
+    return ModelUnavailable(f"Claude Code failed: {text[:300]}")
 
 
 class ClaudeService:
-    def __init__(self, tally: Tally) -> None:
+    def __init__(self, tally: Tally, budget: Budget, cancelled: threading.Event | None = None) -> None:
         self.tally = tally
+        self.budget = budget
+        self.cancelled = cancelled or threading.Event()
+
+    def checkpoint(self) -> None:
+        if self.cancelled.is_set():
+            raise Cancelled
 
     def options(
         self,
@@ -110,16 +125,37 @@ class ClaudeService:
                     final = message
             return final
 
+        async def watch() -> ResultMessage | None:
+            task = asyncio.ensure_future(collect())
+            try:
+                while not task.done() and not self.cancelled.is_set():
+                    await asyncio.wait({task}, timeout=CANCEL_POLL_SECONDS)
+                return task.result() if task.done() else None
+            finally:
+                if not task.done():
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+
+        self.checkpoint()
+        left = self.budget.left(step)
+        if left <= 0 or not gate.acquire(timeout=left):
+            raise OutOfTime(f"No time was left for the {step} step.")
+        seconds = min(max(self.budget.left(step), 1), settings.model_call_timeout)
         try:
-            with gate:
-                result = asyncio.run(collect())
-        except ClaudeSDKError as error:
-            raise ModelUnavailable(explain(str(error))) from error
+            self.checkpoint()
+            result = asyncio.run(asyncio.wait_for(watch(), seconds))
+        except TimeoutError as error:
+            raise OutOfTime(f"The {step} step ran out of time after {seconds:.0f}s.") from error
+        except Exception as error:
+            raise failure(str(error)) from error
+        finally:
+            gate.release()
+        self.checkpoint()
         self.tally.add("model_calls")
         if result is None:
             raise ModelUnavailable(f"Claude Code returned nothing for the {step} step.")
         if result.is_error or result.structured_output is None:
-            raise ModelUnavailable(explain(result.result or " ".join(result.errors or []) or result.subtype))
+            raise failure(result.result or " ".join(result.errors or []) or result.subtype)
         try:
             return schema.model_validate(result.structured_output)
         except ValidationError as error:
@@ -154,6 +190,8 @@ class ClaudeService:
                 else:
                     try:
                         text = await asyncio.to_thread(handler, arguments)
+                    except Cancelled:
+                        text = "The run was cancelled."
                     except Exception as error:
                         text = f"Error: {error}"
                 return {"content": [{"type": "text", "text": text or "No results."}]}

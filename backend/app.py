@@ -2,6 +2,8 @@ import csv
 import io
 import json
 import logging
+from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -24,10 +26,11 @@ from openpyxl.utils import get_column_letter
 
 from agent.judge import LENS_NAMES
 from agent.pipeline import run_pipeline
+from agent.verify import SKIPPED
 from config import settings
 from models import Flag, Reason, Run
 from report import build_report, report_name
-from runs import RunRegistry, new_handle
+from runs import RunHandle, RunRegistry, new_handle
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -98,6 +101,9 @@ def verdict_record(run: Run) -> dict[str, Any]:
         "confidence": verdict.confidence,
         "summary": verdict.summary,
         "reasoning": verdict.reasoning,
+        "provisional": verdict.provisional,
+        "fact_checked": verdict.fact_checked,
+        "corrections": verdict.corrections,
         "green_flags": flag_lines(verdict.reasons, "green"),
         "yellow_flags": flag_lines(verdict.reasons, "yellow"),
         "red_flags": flag_lines(verdict.reasons, "red"),
@@ -128,7 +134,9 @@ def sheet_row(case_id: str, run: Run) -> dict[str, str]:
     record = verdict_record(run)
     if run.verdict is None:
         blank = {column: "" for column in SHEET_COLUMNS}
-        return {**blank, "id": case_id, "url": run.url, "reasoning": f"The check did not finish: {run.error or 'unknown error'}"}
+        why = f"the check did not finish ({run.error})" if run.error else "this case is still being checked"
+        note = f"Provisional: {why}. Nothing here is verified."
+        return {**blank, "id": case_id, "url": run.url, "overall": settings.colors["CAUTION"], "reasoning": note}
     return {
         "id": case_id,
         "url": run.url,
@@ -160,11 +168,43 @@ def write_sheet(path: Path, rows: list[dict[str, str]]) -> None:
     for index, column in enumerate(SHEET_COLUMNS):
         sheet.column_dimensions[get_column_letter(index + 1)].width = SHEET_WIDTHS.get(column, 55)
     sheet.freeze_panes = "A2"
-    book.save(path)
-    with path.with_suffix(".csv").open("w", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=SHEET_COLUMNS)
-        writer.writeheader()
-        writer.writerows(rows)
+    content = io.BytesIO()
+    book.save(content)
+    replace_file(path, content.getvalue())
+    table = io.StringIO(newline="")
+    writer = csv.DictWriter(table, fieldnames=SHEET_COLUMNS)
+    writer.writeheader()
+    writer.writerows(rows)
+    replace_file(path.with_suffix(".csv"), table.getvalue().encode())
+
+
+def replace_file(path: Path, content: bytes) -> None:
+    draft = path.with_name(f".{path.name}.tmp")
+    draft.write_bytes(content)
+    draft.replace(path)
+
+
+def write_outputs(out_file: Path, runs: list[tuple[str, Run]]) -> None:
+    records = [{"id": identifier, **verdict_record(run)} for identifier, run in runs]
+    replace_file(out_file, json.dumps(records, indent=2).encode())
+    write_sheet(out_file.with_suffix(".xlsx"), [sheet_row(identifier, run) for identifier, run in runs])
+
+
+def is_final(run: Run) -> bool:
+    return run.verdict is not None and not run.verdict.provisional
+
+
+def finished_runs(out_file: Path) -> dict[tuple[str, str], Run]:
+    if not out_file.exists():
+        return {}
+    kept = {}
+    for record in json.loads(out_file.read_text()):
+        stored = settings.runs_dir / str(record.get("run_id")) / "run.json"
+        if stored.exists():
+            run = Run.model_validate_json(stored.read_text())
+            if is_final(run):
+                kept[(str(record.get("id")), run.url)] = run
+    return kept
 
 
 def read_rows(path: Path) -> list[dict[str, Any]]:
@@ -196,15 +236,54 @@ def read_cases(path: Path) -> list[tuple[str, str, dict[str, Any]]]:
     return cases
 
 
-def run_batch(urls: list[str], workers: int) -> list[Run]:
-    handles = [new_handle(url) for url in urls]
+def timed_handle(url: str, limit: float) -> RunHandle:
+    handle = new_handle(url)
+    handle.time_limit = limit
+    return handle
+
+
+def run_batch(handles: list[RunHandle], workers: int, after_each: Callable[[], None] | None = None) -> list[Run]:
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futures = {pool.submit(run_pipeline, handle): handle for handle in handles}
         for future in as_completed(futures):
             run = futures[future].run
             label = run.verdict.label if run.verdict else "FAILED"
-            click.echo(f"{label:8} {run.url}  ({run.ledger.seconds:.0f}s, {run.ledger.tavily_credits:.0f} credits)")
+            skipped = sum(check.outcome == SKIPPED for check in run.checks)
+            notes = f"{run.ledger.seconds:.0f}s, {run.ledger.tavily_credits:.0f} credits"
+            notes += f", {skipped} checks skipped" if skipped else ""
+            if run.verdict and is_final(run):
+                checked = run.verdict.fact_checked
+                notes += f", {len(run.verdict.corrections)} sentences corrected" if checked else ", fact check skipped"
+            notes += "" if is_final(run) else ", PROVISIONAL"
+            click.echo(f"{label:8} {run.url}  ({notes})")
+            if after_each:
+                after_each()
     return [handle.run for handle in handles]
+
+
+def findings(run: Run) -> set[str]:
+    reasons = run.verdict.reasons if run.verdict else []
+    return {f"{reason.flag} | {reason.lens} | {reason.sources[0].url}" for reason in reasons if reason.sources}
+
+
+def consistency(runs: list[Run]) -> dict[str, Any]:
+    needed = len(runs) // 2 + 1
+    labels = [settings.colors[run.verdict.label] if is_final(run) else "Unfinished" for run in runs]
+    common, count = Counter(labels).most_common(1)[0]
+    seen = Counter(key for run in runs for key in findings(run))
+    lenses = {
+        lens: [next((item.flag for item in run.verdict.lenses if item.lens == lens), "-") if run.verdict else "-" for run in runs]
+        for lens in LENS_COLUMNS
+    }
+    return {
+        "labels": labels,
+        "label": common,
+        "label_count": count,
+        "passed": count >= needed and common != "Unfinished",
+        "lenses": lenses,
+        "stable": sorted(key for key, times in seen.items() if times >= needed),
+        "unstable": sorted(key for key, times in seen.items() if times < needed),
+    }
 
 
 def load_cases(path: Path, only: set[str]) -> list[tuple[str, str, str]]:
@@ -242,6 +321,13 @@ def create_app() -> Flask:
         handle = registry.get(run_id) or abort(404)
         return jsonify(handle.run.model_dump(mode="json"))
 
+    @app.post("/api/runs/<run_id>/cancel")
+    def cancel_run(run_id: str) -> Response | tuple[Response, int]:
+        handle = registry.get(run_id) or abort(404)
+        if not handle.cancel():
+            return jsonify(error="This check has already stopped."), 409
+        return jsonify(status=handle.run.status)
+
     @app.get("/api/runs/<run_id>/events")
     def stream_run(run_id: str) -> Response:
         handle = registry.get(run_id) or abort(404)
@@ -271,15 +357,32 @@ def create_app() -> Flask:
     @click.argument("urls_file", type=click.Path(exists=True, path_type=Path))
     @click.option("--out", "out_file", default="verdicts.json", type=click.Path(path_type=Path))
     @click.option("--workers", default=4, show_default=True)
-    def analyze(urls_file: Path, out_file: Path, workers: int) -> None:
-        cases = read_cases(urls_file)
-        runs = run_batch([url for _, url, _ in cases], workers)
-        ids = [identifier for identifier, _, _ in cases]
-        records = [{"id": identifier, **verdict_record(run)} for identifier, run in zip(ids, runs, strict=True)]
-        out_file.write_text(json.dumps(records, indent=2))
+    @click.option("--limit", default=settings.case_time_limit, show_default=True, help="Seconds allowed per case")
+    @click.option("--fresh", is_flag=True, help="Redo cases that already have a finished verdict in the output file")
+    def analyze(urls_file: Path, out_file: Path, workers: int, limit: int, fresh: bool) -> None:
+        kept = {} if fresh else finished_runs(out_file)
+        handles: list[RunHandle] = []
+        runs: list[tuple[str, Run]] = []
+        for identifier, url, _ in read_cases(urls_file):
+            run = kept.get((identifier, url))
+            if run is None:
+                handles.append(timed_handle(url, limit))
+                run = handles[-1].run
+            runs.append((identifier, run))
+
+        def publish() -> None:
+            write_outputs(out_file, runs)
+
+        publish()
+        if len(handles) < len(runs):
+            click.echo(f"Keeping {len(runs) - len(handles)} finished verdicts from {out_file} (use --fresh to redo them)")
+        run_batch(handles, workers, publish)
+        publish()
         sheet = out_file.with_suffix(".xlsx")
-        write_sheet(sheet, [sheet_row(identifier, run) for identifier, run in zip(ids, runs, strict=True)])
         click.echo(f"Wrote {len(runs)} verdicts to {out_file}, {sheet} and {sheet.with_suffix('.csv')}")
+        unfinished = [identifier for identifier, run in runs if not is_final(run)]
+        if unfinished:
+            click.echo(f"Provisional ids: {', '.join(unfinished)}. Run the same command again to redo only these.")
 
     @app.cli.command("evaluate")
     @click.argument("labelled_file", type=click.Path(exists=True, path_type=Path))
@@ -287,7 +390,7 @@ def create_app() -> Flask:
     @click.option("--only", default="", help="Comma-separated case ids to run, for example 4,20,36")
     def evaluate(labelled_file: Path, workers: int, only: str) -> None:
         cases = load_cases(labelled_file, {item.strip() for item in only.split(",") if item.strip()})
-        runs = run_batch([url for _, url, _ in cases], workers)
+        runs = run_batch([timed_handle(url, settings.case_time_limit) for _, url, _ in cases], workers)
         rows = []
         for (identifier, url, expected), run in zip(cases, runs, strict=True):
             got = run.verdict.label if run.verdict else "FAILED"
@@ -318,6 +421,37 @@ def create_app() -> Flask:
         report = report_dir / f"report-{datetime.now():%Y%m%d-%H%M%S}.json"
         report.write_text(json.dumps(rows, indent=2, default=str))
         click.echo(f"\nReport: {report}")
+
+    @app.cli.command("stability")
+    @click.argument("cases_file", type=click.Path(exists=True, path_type=Path))
+    @click.option("--only", default="", help="Comma-separated case ids to run, for example 6,7")
+    @click.option("--runs", "repeats", default=3, show_default=True)
+    @click.option("--workers", default=3, show_default=True)
+    def stability(cases_file: Path, only: str, repeats: int, workers: int) -> None:
+        wanted = {item.strip() for item in only.split(",") if item.strip()}
+        report = []
+        for identifier, url, _ in read_cases(cases_file):
+            if wanted and identifier not in wanted:
+                continue
+            runs = run_batch([timed_handle(url, settings.case_time_limit) for _ in range(repeats)], workers)
+            result = consistency(runs)
+            report.append({"id": identifier, "url": url, **result, "run_ids": [run.id for run in runs]})
+            verdict = "PASS" if result["passed"] else "FAIL"
+            click.echo(
+                f"\n{verdict} case {identifier}: {' / '.join(result['labels'])} ({result['label_count']} of {repeats} agree)"
+            )
+            for lens, flags in result["lenses"].items():
+                click.echo(f"  {lens:11} {' / '.join(flags)}")
+            click.echo(f"  Findings in most runs: {len(result['stable'])}, in fewer: {len(result['unstable'])}")
+            for key in result["stable"]:
+                click.echo(f"    same   {key}")
+            for key in result["unstable"]:
+                click.echo(f"    varies {key}")
+        folder = settings.data_dir / "eval"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / f"stability-{datetime.now():%Y%m%d-%H%M%S}.json"
+        target.write_text(json.dumps(report, indent=2))
+        click.echo(f"\nReport: {target}")
 
     return app
 

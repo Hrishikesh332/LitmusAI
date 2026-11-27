@@ -1,3 +1,4 @@
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Literal
 from urllib.parse import unquote_plus, urlparse
@@ -7,12 +8,33 @@ from pydantic import BaseModel, Field
 from agent.context import NOT_EVIDENCE, Context, host_of, quote_found
 from agent.investigate import investigate
 from agent.recipes import TIER_OF, SourceType, Task, build_tasks
-from models import AxisName, Check, Claim, CompanyProfile, Finding, Link, Signal, Source
-from services.claude import prompt, text_block
+from agent.score import LENS_OF_RISK
+from models import AxisName, Check, Claim, CompanyProfile, Finding, Lens, Link, Signal, Source
+from services.claude import ModelUnavailable, prompt, text_block
+
+logger = logging.getLogger("taste")
+
+SKIPPED = "Not checked: the time limit or the model got in the way."
 
 OBSERVED_WEIGHT = {"hidden_text": 3, "ai_generated_ui": 2}
 
 OBSERVED_AXIS: dict[str, AxisName] = {"hidden_text": "trust", "copyright": "alive", "broken_ui": "alive"}
+
+OBSERVED_LENS: dict[str, Lens] = {
+    "hidden_text": "security",
+    "copyright": "product",
+    "broken_ui": "technology",
+    "template_tell": "technology",
+    "ai_generated_ui": "technology",
+    "product_shot": "product",
+}
+
+STATED: dict[str, tuple[AxisName, Lens, int]] = {
+    "lifecycle": ("alive", "product", 3),
+    "platform": ("alive", "technology", 2),
+    "pricing": ("trust", "business", 1),
+    "data_handling": ("trust", "security", 2),
+}
 
 
 class Judgement(BaseModel):
@@ -24,7 +46,9 @@ class Judgement(BaseModel):
     source_type: SourceType
     strength: int = Field(ge=1, le=3)
     good_for_buyer: bool
-    risk_kind: Literal["breach", "security", "legal", "insolvency", "layoffs", "acquisition", "other", "none"] = "none"
+    risk_kind: Literal["breach", "security", "legal", "insolvency", "layoffs", "acquisition", "end_of_life", "other", "none"] = (
+        "none"
+    )
 
 
 class Assessment(BaseModel):
@@ -105,6 +129,9 @@ def assess(ctx: Context, profile: CompanyProfile, task: Task, results: list[dict
             direction = 1 if judgement.good_for_buyer else -1
             status = "confirmed" if judgement.stance == "supports" else "contradicted"
         tier = "T0" if ctx.owned_by_vendor(result["url"]) else TIER_OF[judgement.source_type]
+        ending = judgement.risk_kind == "end_of_life" and judgement.stance == "supports" and not judgement.good_for_buyer
+        if ending:
+            direction, status = -1, "confirmed"
         signals.append(
             Signal(
                 id=ctx.next_id("S"),
@@ -125,7 +152,12 @@ def assess(ctx: Context, profile: CompanyProfile, task: Task, results: list[dict
                 ],
                 finding_id=task.finding.id if task.finding else None,
                 claim_id=task.claim.id if task.claim else None,
-                risk=judgement.risk_kind if task.risk and judgement.risk_kind != "none" else None,
+                risk="end_of_life"
+                if ending
+                else judgement.risk_kind
+                if task.risk and judgement.risk_kind not in ("none", "end_of_life")
+                else None,
+                lens=task.lens or (LENS_OF_RISK[judgement.risk_kind] if judgement.risk_kind != "none" else None),
             )
         )
     return signals
@@ -143,6 +175,9 @@ def unverified(ctx: Context, task: Task, page_url: str) -> Signal | None:
     elif task.key == "register":
         source = Source(url=page_url, quote="", kind="page")
         statement = "No company register entry was found for this vendor"
+    elif task.key == "compliance":
+        source = Source(url=page_url, quote="", kind="page")
+        statement = "No independent security certification, audit or trust portal was found for this vendor"
     else:
         return None
     return Signal(
@@ -156,6 +191,7 @@ def unverified(ctx: Context, task: Task, page_url: str) -> Signal | None:
         sources=[source],
         finding_id=task.finding.id if task.finding else None,
         claim_id=task.claim.id if task.claim else None,
+        lens=task.lens,
     )
 
 
@@ -181,9 +217,36 @@ def observed(
                 status="observed",
                 sources=[Source(url=page_url, quote=quote if quote_found(quote, ctx.store.get(page_url)) else "", kind="page")],
                 finding_id=finding.id,
+                lens=OBSERVED_LENS.get(finding.kind, "product"),
             )
         )
     return signals
+
+
+def stated(ctx: Context, claims: list[Claim]) -> list[Signal]:
+    signals = []
+    for claim in claims:
+        if claim.type not in STATED:
+            continue
+        axis, lens, concern_weight = STATED[claim.type]
+        ending = claim.type == "lifecycle" and claim.ending
+        worrying = claim.concern or ending
+        signals.append(
+            Signal(
+                id=ctx.next_id("S"),
+                statement=f"The vendor's own site says: {claim.text}",
+                axis=axis,
+                direction=-1 if worrying else 1,
+                tier="T0",
+                weight=concern_weight if worrying else 1,
+                status="observed",
+                sources=[Source(url=claim.source_url, quote=claim.quote, kind="page")],
+                claim_id=claim.id,
+                lens=lens,
+                risk="end_of_life" if ending else None,
+            )
+        )
+    return sorted(signals, key=lambda signal: signal.risk != "end_of_life")[:8]
 
 
 def verify(
@@ -195,7 +258,7 @@ def verify(
     page_url: str,
     element_text: dict[str, str],
 ) -> list[Signal]:
-    signals = observed(ctx, page_url, findings, concerns, element_text)
+    signals = observed(ctx, page_url, findings, concerns, element_text) + stated(ctx, claims)
     for signal in signals:
         ctx.handle.emit("signal", signal)
     tasks = build_tasks(ctx, profile, claims, findings)
@@ -203,21 +266,61 @@ def verify(
 
     def run(task: Task) -> list[Signal]:
         check_id = f"verify:{task.key}"
-        ctx.report(
-            Check(id=check_id, step="verify", title=task.title, axis=task.axis, state="searching", queries=[task.ladder[0].query])
-        )
-        results, tried = search_task(ctx, task)
-        links = [Link(url=result["url"], title=result.get("title", ""), favicon=result.get("favicon")) for result in results]
-        ctx.report(
-            Check(id=check_id, step="verify", title=task.title, axis=task.axis, state="reading", queries=tried, sources=links)
-        )
-        found = assess(ctx, profile, task, results) if results else []
+
+        def skipped(queries: list[str]) -> list[Signal]:
+            ctx.report(
+                Check(
+                    id=check_id,
+                    step="verify",
+                    title=task.title,
+                    axis=task.axis,
+                    lens=task.lens,
+                    state="done",
+                    queries=queries,
+                    outcome=SKIPPED,
+                )
+            )
+            return []
+
+        if ctx.budget.left("verify") <= 0:
+            return skipped([])
         ctx.report(
             Check(
                 id=check_id,
                 step="verify",
                 title=task.title,
                 axis=task.axis,
+                lens=task.lens,
+                state="searching",
+                queries=[task.ladder[0].query],
+            )
+        )
+        results, tried = search_task(ctx, task)
+        links = [Link(url=result["url"], title=result.get("title", ""), favicon=result.get("favicon")) for result in results]
+        ctx.report(
+            Check(
+                id=check_id,
+                step="verify",
+                title=task.title,
+                axis=task.axis,
+                lens=task.lens,
+                state="reading",
+                queries=tried,
+                sources=links,
+            )
+        )
+        try:
+            found = assess(ctx, profile, task, results) if results else []
+        except ModelUnavailable as error:
+            logger.warning("Skipped check %s for %s: %s", task.key, ctx.url, error)
+            return skipped(tried)
+        ctx.report(
+            Check(
+                id=check_id,
+                step="verify",
+                title=task.title,
+                axis=task.axis,
+                lens=task.lens,
                 state=check_state(task, found),
                 queries=tried,
                 sources=links,
@@ -234,7 +337,11 @@ def verify(
     with ThreadPoolExecutor(max_workers=6) as pool:
         for found in pool.map(run, tasks):
             signals.extend(found)
-    extra = investigate(ctx, profile, signals)
+    try:
+        extra = investigate(ctx, profile, signals)
+    except ModelUnavailable as error:
+        logger.warning("Skipped the investigator for %s: %s", ctx.url, error)
+        extra = []
     for signal in extra:
         ctx.handle.emit("signal", signal)
     return signals + extra

@@ -22,6 +22,7 @@ For each source that matters, return:
   - 2: clear but indirect
   - 1: a passing or weak mention
 - `risk_kind`: for questions about incidents, the kind of event the source reports: breach, security (vulnerabilities, outages), legal (lawsuits, fines, regulators, sanctions), insolvency (bankruptcy, liquidation, shutdown), layoffs, acquisition, or other. Use none when the source reports no such event.
+  Use end_of_life, on any question, only when the source says this product itself is discontinued or shut down, or that its development, sale or support is ending. Not for an old version while the product continues, a rename, a legacy page whose successor the vendor still sells, or a different product.
 - `good_for_buyer`: true if what this source shows is good news for a buyer considering this vendor (real customers, active development, solid company), false if it is bad news (bankruptcy, layoffs, misleading claims, a product shut down, a lawsuit), even when it answers the question.
 
 Omit sources that are irrelevant or not about this company. Never guess. If the text does not say it, it does not count.

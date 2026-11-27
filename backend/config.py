@@ -25,6 +25,9 @@ class Settings:
     page_height_cap: int = 12000
     tavily_credit_cap: int = 150
     tavily_concurrency: int = 8
+    case_time_limit: int = int(os.getenv("CASE_TIME_LIMIT", "540"))
+    verdict_reserve: int = 180
+    model_call_timeout: int = 240
     model_concurrency: int = 5
     investigator_max_calls: int = 10
     archive_top_reasons: int = 3
@@ -38,6 +41,7 @@ class Settings:
             "investigate": "medium",
             "argue": "medium",
             "judge": "high",
+            "audit": "medium",
         }
     )
     labels: dict[str, str] = field(

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{ app_name }} vendor report: {{ verdict.company }}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #16161a; --muted: #5f5f66; --rule: #dcd8cf; --paper: #ffffff; --wash: #f6f4ef; --danger: #a8322a; --warning: #8a6410; --good: #2e6b48; --accent: #b4500a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--ink); background: var(--paper); font: 10.5pt/1.5 "IBM Plex Sans", Helvetica, Arial, sans-serif; }
+  .mono { font-family: "IBM Plex Mono", Menlo, monospace; }
+  .label { font-family: "IBM Plex Mono", Menlo, monospace; font-size: 7.5pt; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  h1 { font-size: 24pt; line-height: 1.15; font-weight: 600; margin: 4pt 0 2pt; letter-spacing: -0.01em; }
+  h2 { font-size: 13pt; font-weight: 600; margin: 0 0 8pt; padding-top: 6pt; border-top: 1.5pt solid var(--ink); }
+  h3 { font-size: 10.5pt; font-weight: 600; margin: 0 0 4pt; }
+  p { margin: 0 0 6pt; }
+  a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--rule); word-break: break-all; }
+  section { margin: 0 0 18pt; }
+  .head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1pt solid var(--rule); padding-bottom: 8pt; margin-bottom: 14pt; }
+  .stamp { display: inline-block; border: 2pt solid currentColor; border-radius: 4pt; padding: 4pt 10pt; font-family: "IBM Plex Mono", Menlo, monospace; font-size: 15pt; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
+  .stamp.buy { color: var(--good); } .stamp.buy_with_care { color: var(--warning); } .stamp.dont_buy { color: var(--danger); }
+  .verdict { display: grid; grid-template-columns: 1fr 150pt; gap: 16pt; align-items: start; }
+  .summary { font-size: 12pt; line-height: 1.45; margin-top: 8pt; }
+  .score { text-align: right; }
+  .score .big { font-family: "IBM Plex Mono", Menlo, monospace; font-size: 30pt; font-weight: 500; line-height: 1; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; vertical-align: top; padding: 5pt 6pt 5pt 0; border-bottom: 0.5pt solid var(--rule); }
+  th { font-family: "IBM Plex Mono", Menlo, monospace; font-size: 7.5pt; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+  td.num { font-family: "IBM Plex Mono", Menlo, monospace; white-space: nowrap; }
+  .bar { height: 4pt; background: var(--wash); margin-top: 3pt; } .bar i { display: block; height: 4pt; background: var(--ink); }
+  ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: step; }
+  ol.steps li { counter-increment: step; display: grid; grid-template-columns: 22pt 1fr; padding: 4pt 0; border-bottom: 0.5pt solid var(--rule); }
+  ol.steps li::before { content: counter(step); font-family: "IBM Plex Mono", Menlo, monospace; color: var(--accent); }
+  .reason { display: grid; grid-template-columns: 230pt 1fr; gap: 12pt; padding: 10pt 0; border-bottom: 0.5pt solid var(--rule); break-inside: avoid; }
+  .reason.wide { grid-template-columns: 1fr; }
+  .reason img, .problem img { width: 100%; border: 0.5pt solid var(--rule); border-radius: 3pt; }
+  .meta { display: flex; gap: 8pt; flex-wrap: wrap; margin-bottom: 4pt; }
+  .pill { font-family: "IBM Plex Mono", Menlo, monospace; font-size: 7.5pt; letter-spacing: 0.06em; text-transform: uppercase; padding: 1pt 5pt; border: 0.75pt solid currentColor; border-radius: 2pt; }
+  .against { color: var(--danger); } .for { color: var(--good); }
+  .flag-green { color: var(--good); } .flag-yellow { color: var(--warning); } .flag-red { color: var(--danger); }
+  .flags { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12pt; }
+  .flags ul { margin: 4pt 0 0; padding-left: 12pt; font-size: 9pt; } .flags li { margin-bottom: 3pt; }
+  .high { color: var(--danger); } .medium { color: var(--warning); } .low { color: var(--muted); }
+  blockquote { margin: 6pt 0; padding: 2pt 0 2pt 8pt; border-left: 2pt solid var(--accent); color: #33333a; font-size: 9.5pt; }
+  .links { font-size: 8.5pt; color: var(--muted); }
+  .tag { font-family: "IBM Plex Mono", Menlo, monospace; font-size: 0.86em; letter-spacing: 0.04em; text-transform: uppercase; padding: 0 3pt; border: 0.75pt solid currentColor; border-radius: 2pt; white-space: nowrap; }
+  .tag.danger { color: var(--danger); background: #fbeeec; } .tag.warning { color: var(--warning); background: #fbf4e3; } .tag.good { color: var(--good); background: #edf6f0; }
+  .problem { display: grid; grid-template-columns: 230pt 1fr; gap: 12pt; padding: 10pt 0; border-bottom: 0.5pt solid var(--rule); break-inside: avoid; }
+  .problem.wide { grid-template-columns: 1fr; }
+  .page-break { break-before: page; }
+  .fullpage img { width: 100%; max-height: 245mm; object-fit: cover; object-position: top; border: 0.5pt solid var(--rule); }
+  .caps li { color: var(--danger); }
+  .small { font-size: 8.5pt; color: var(--muted); }
+  .checks td:first-child { width: 62%; }
+  .state-confirmed, .state-clear { color: var(--good); } .state-flagged, .state-contradicted { color: var(--danger); } .state-unverified { color: var(--warning); } .state-done, .state-searching, .state-reading { color: var(--muted); }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <div class="label">{{ app_name }} vendor report</div>
+      <h1>{{ verdict.product or verdict.company }}</h1>
+      {% if verdict.vendor and verdict.vendor != verdict.product %}<div class="small">by {{ verdict.vendor }}</div>{% endif %}
+      <div class="mono small">{{ run.url }}</div>
+    </div>
+    <div class="small" style="text-align:right">
+      <div>Checked {{ checked }}</div>
+      <div>Report generated {{ generated }}</div>
+      <div class="mono">Run {{ run.id }}</div>
+    </div>
+  </div>
+
+  <section class="verdict">
+    <div>
+      <div class="label">Decision</div>
+      {% set final = {'SOLID': 'buy', 'CAUTION': 'buy_with_care', 'HOLLOW': 'dont_buy'}[verdict.label] %}
+      <div class="stamp {{ final }}">{{ {'buy': 'Buy', 'buy_with_care': 'Buy with care', 'dont_buy': "Don't buy"}[final] }}</div>
+      <p class="summary">{{ mark(verdict.summary) }}</p>
+      {% if verdict.reasoning %}<p>{{ mark(verdict.reasoning) }}</p>{% endif %}
+      <p class="small">Stackgini label: <span class="mono flag-{{ {'SOLID': 'green', 'CAUTION': 'yellow', 'HOLLOW': 'red'}[verdict.label] }}">{{ {'SOLID': 'Green', 'CAUTION': 'Yellow', 'HOLLOW': 'Red'}[verdict.label] }}</span>. Confidence <span class="mono">{{ (verdict.confidence * 100) | round | int }}%</span>.</p>
+    </div>
+    <div class="score">
+      {% if verdict.score %}
+      <div class="label">Rubric score</div>
+      <div class="big">{{ verdict.score.overall }}<span class="small"> / 100</span></div>
+      {% if verdict.score.decision != final %}<p class="small">The rubric alone suggests {{ {'buy': 'Buy', 'buy_with_care': 'Buy with care', 'dont_buy': "Don't buy"}[verdict.score.decision] }}; the judge's reasons explain the difference.</p>{% endif %}
+      {% endif %}
+    </div>
+  </section>
+
+  {% if verdict.lenses %}
+  <section>
+    <h2>Five lenses</h2>
+    <table>
+      <tr><th>Lens</th><th>Flag</th><th>What the evidence says</th><th>What to do</th></tr>
+      {% for item in verdict.lenses %}
+      <tr>
+        <td style="width:16%">{{ {'product': 'Product and features', 'reputation': 'Reputation', 'security': 'Security and compliance', 'technology': 'Technology', 'business': 'Business'}[item.lens] }}</td>
+        <td class="num" style="width:12%">{{ item.flag | title }} · {{ item.score }}</td>
+        <td>{{ mark(item.line) }}</td>
+        <td style="width:28%">{{ item.action }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+  {% endif %}
+
+  <section>
+    <h2>Scorecard</h2>
+    <table>
+      <tr><th>Question</th><th>Score</th><th>What the evidence says</th></tr>
+      {% for name, axis, key in [('Is it real?', verdict.real, 'real'), ('Is it alive?', verdict.alive, 'alive'), ('Can you trust it with data and money?', verdict.trust, 'trust')] %}
+      <tr>
+        <td style="width:30%">{{ name }}</td>
+        <td class="num" style="width:14%">{% if verdict.score %}{{ verdict.score[key] }}{% else %}{{ (axis.score * 100) | round | int }}{% endif %}<div class="bar"><i style="width: {% if verdict.score %}{{ verdict.score[key] }}{% else %}{{ (axis.score * 100) | round | int }}{% endif %}%"></i></div></td>
+        <td>{{ mark(axis.line) }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+    {% if verdict.score and verdict.score.caps %}
+    <p class="label" style="margin-top:8pt">Deal-breakers that capped the score</p>
+    <ul class="caps">{% for cap in verdict.score.caps %}<li>{{ cap }}</li>{% endfor %}</ul>
+    {% endif %}
+  </section>
+
+  {% if verdict.next_steps %}
+  <section>
+    <h2>Before you buy</h2>
+    <ol class="steps">{% for step in verdict.next_steps %}<li>{{ mark(step) }}</li>{% endfor %}</ol>
+  </section>
+  {% endif %}
+
+  <section>
+    <h2>Flags</h2>
+    <div class="flags">
+      {% for flag, word in [('red', 'Red flags'), ('yellow', 'Yellow flags'), ('green', 'Green flags')] %}
+      <div>
+        <div class="label flag-{{ flag }}">{{ word }} ({{ flags[flag] | length }})</div>
+        {% if flags[flag] %}<ul>{% for reason in flags[flag] %}<li>{{ mark(reason.text) }}</li>{% endfor %}</ul>{% else %}<p class="small">None identified.</p>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    <p class="small">Each reason below links to a page, a record or an archived copy that says what the reason claims.</p>
+  </section>
+
+  <section class="page-break">
+    <h2>Findings, with evidence</h2>
+    {% for reason, image in reasons %}
+    <div class="reason {{ '' if image else 'wide' }}">
+      {% if image %}<div><img src="{{ image }}" alt="Evidence for reason {{ loop.index }}"></div>{% endif %}
+      <div>
+        <div class="meta">
+          <span class="mono">{{ '%02d' % loop.index }}</span>
+          <span class="pill {{ reason.importance }}">{{ reason.importance }}</span>
+          <span class="pill flag-{{ reason.flag }}">{{ reason.flag }} flag</span>
+          <span class="label">{{ reason.axis }} {{ reason.tier }}</span>
+        </div>
+        <h3>{{ mark(reason.text) }}</h3>
+        {% for source in reason.sources %}
+          {% if source.quote %}<blockquote>{{ readable(source.quote) }}</blockquote>{% endif %}
+          <div class="links">Source: <a href="{{ source.url }}">{{ source.url }}</a>{% if source.archived_url %}<br>Archived copy: <a href="{{ source.archived_url }}">{{ source.archived_url }}</a>{% endif %}</div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+
+  {% if problems %}
+  <section>
+    <h2>Problems spotted on the site</h2>
+    {% for finding, image in problems %}
+    <div class="problem {{ '' if image else 'wide' }}">
+      {% if image %}<div><img src="{{ image }}" alt="{{ finding.label }}"></div>{% endif %}
+      <div>
+        <div class="meta"><span class="pill against">{{ finding.kind | replace('_', ' ') }}</span></div>
+        <h3>{{ finding.label }}</h3>
+        <p>{{ finding.observation }}</p>
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if evidence %}
+  <section class="page-break fullpage">
+    <h2>The page, marked up</h2>
+    <p class="small">Every box is something the agent pinned on {{ run.url }} and then checked. Green: confirmed by others. Amber: not independently confirmed. Red: a red flag.</p>
+    <img src="{{ evidence }}" alt="Marked-up page">
+  </section>
+  {% endif %}
+
+  <section class="page-break">
+    <h2>How the agent got here</h2>
+    <table>
+      <tr><th>Step</th><th>Result</th><th>Time</th><th>What it does</th></tr>
+      {% for step, note in steps %}
+      <tr><td>{{ step.label }}</td><td>{{ step.detail }}</td><td class="num">{{ step.seconds }}s</td><td class="small">{{ note }}</td></tr>
+      {% endfor %}
+    </table>
+  </section>
+
+  {% if checks %}
+  <section>
+    <h3>Every question the agent asked ({{ checks | length }})</h3>
+    <table class="checks">
+      <tr><th>Question and outcome</th><th>State</th><th>Sources</th></tr>
+      {% for check in checks %}
+      <tr>
+        <td><strong>{{ check.title }}</strong><br><span class="small">{{ check.outcome }}</span>{% if check.queries %}<br><span class="mono small">{{ check.queries[-1] }}</span>{% endif %}</td>
+        <td class="mono state-{{ check.state }}">{{ check.state }}</td>
+        <td class="num">{{ check.sources | length }}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+  {% endif %}
+
+  <section class="page-break">
+    <h2>How to read this report</h2>
+    <p>{{ app_name }} looks at a vendor's website the way an experienced buyer would, then checks the facts behind it. Anything a vendor writes about itself is free to produce, so every signal is weighted by how hard it is to fake:</p>
+    <table>
+      <tr><th>Tier</th><th>Source</th><th>Weight</th></tr>
+      {% for tier, source, weight in tiers %}<tr><td class="num">{{ tier }}</td><td>{{ source }}</td><td>{{ weight }}</td></tr>{% endfor %}
+    </table>
+    <p style="margin-top:8pt"><strong>The rubric score.</strong> Each signal adds or removes points: the vendor's own site counts half, time-based signals once, third-party records one and a half times and independent people twice, multiplied by the signal's weight. Contradicted claims count one and a half times, unverified ones half. The total blends five lenses: product 25, security 25, reputation 20, technology 15 and business 15 percent. Deal-breakers cap the total. 70 and above suggests Buy, 45 to 69 Buy with care, under 45 Don't buy. A judge model makes the final call from the same evidence, after hearing a case for and a case against the vendor.</p>
+    <p><strong>Evidence rules.</strong> A reason is only kept if its source was fetched, the quoted text appears in that source, and the source is about the same company. Sources are archived on the Wayback Machine where possible.</p>
+    <p><strong>Polite by design.</strong> The vendor's site is visited at most {{ run.ledger.vendor_requests }} times in this run, at no more than one request per second, respecting robots.txt.</p>
+    <table style="margin-top:8pt">
+      <tr><th>Run ledger</th><th></th></tr>
+      <tr><td>Search credits used</td><td class="num">{{ run.ledger.tavily_credits }}</td></tr>
+      <tr><td>Requests to the vendor's site</td><td class="num">{{ run.ledger.vendor_requests }}</td></tr>
+      <tr><td>Model calls</td><td class="num">{{ run.ledger.model_calls }}</td></tr>
+      <tr><td>Time taken</td><td class="num">{{ run.ledger.seconds }}s</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>Sources</h2>
+    <ol class="small">{% for url in sources %}<li><a href="{{ url }}">{{ url }}</a></li>{% endfor %}</ol>
+  </section>
+</body>
+</html>

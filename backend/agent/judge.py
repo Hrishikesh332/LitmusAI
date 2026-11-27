@@ -5,7 +5,16 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from agent.context import Context, host_of
-from agent.score import reconcile, score
+from agent.score import (
+    LABEL_OF_DECISION,
+    LENS_WEIGHT,
+    LENSES,
+    announced_end,
+    lens_of,
+    points,
+    reconcile,
+    score,
+)
 from models import (
     AxisScore,
     CompanyProfile,
@@ -13,10 +22,21 @@ from models import (
     Highlight,
     Importance,
     Label,
+    Lens,
+    LensVerdict,
     Reason,
+    Score,
     Signal,
     Verdict,
 )
+
+LENS_NAMES: dict[Lens, str] = {
+    "product": "Product and features",
+    "reputation": "Reputation",
+    "security": "Security and compliance",
+    "technology": "Technology",
+    "business": "Business",
+}
 from services.claude import prompt, text_block
 
 
@@ -34,6 +54,16 @@ class JudgedReason(BaseModel):
     )
 
 
+class LensJudgement(BaseModel):
+    lens: Lens
+    flag: Flag = Field(
+        description="green when this lens is reassuring, yellow when the buyer must check something, red for a deal-breaker"
+    )
+    line: str = Field(description="One specific sentence on what the evidence shows for this lens")
+    action: str = Field(description="One concrete thing the buyer should do about this lens before signing")
+    signal_ids: list[str] = Field(default_factory=list)
+
+
 class JudgeOutput(BaseModel):
     company: str
     product: str = Field(description="The exact product the URL is about, with former names in brackets")
@@ -45,6 +75,9 @@ class JudgeOutput(BaseModel):
     trust: AxisScore
     summary: str
     reasoning: str = Field(description="Two to four sentences on why the verdict lands where it does")
+    lenses: list[LensJudgement] = Field(
+        default_factory=list, description="Exactly one entry for each lens: product, reputation, security, technology, business"
+    )
     next_steps: list[str] = Field(default_factory=list)
     reasons: list[JudgedReason] = Field(default_factory=list)
     highlights: list[Highlight] = Field(default_factory=list)
@@ -57,7 +90,7 @@ def ledger(signals: list[Signal]) -> str:
         where = host_of(source.url) if source else "no source"
         sign = "+" if signal.direction > 0 else "-"
         lines.append(
-            f"{signal.id} | {signal.axis} | {sign} | {signal.tier} | w{signal.weight} | {signal.status} | {signal.statement} | {where}"
+            f"{signal.id} | {lens_of(signal)} | {signal.axis} | {sign} | {signal.tier} | w{signal.weight} | {signal.status} | {signal.statement} | {where}"
         )
     return "\n".join(lines)
 
@@ -71,6 +104,8 @@ def tallies(signals: list[Signal]) -> str:
     contradicted = sum(1 for signal in signals if signal.status == "contradicted")
     unverified = sum(1 for signal in signals if signal.status == "unverified")
     lines = [f"{axis} {sign} {tier}: {count}" for (axis, sign, tier), count in sorted(counts.items())]
+    per_lens = Counter((lens_of(signal), "+" if signal.direction > 0 else "-") for signal in signals)
+    lines += [f"lens {lens}: {per_lens[(lens, '+')]} for, {per_lens[(lens, '-')]} against" for lens in LENSES]
     lines.append(f"contradicted claims: {contradicted}")
     lines.append(f"unverified claims: {unverified}")
     return "\n".join(lines)
@@ -99,7 +134,7 @@ def guard(label: Label, signals: list[Signal]) -> Label:
     substance_negatives = [s for s in signals if s.direction < 0 and s.axis in ("real", "alive") and s.weight >= 2]
     if label == "SOLID" and not positives:
         return "CAUTION"
-    excused = bool(contradictions or breaches_of_trust(signals))
+    excused = bool(contradictions or breaches_of_trust(signals) or announced_end(signals))
     if label == "HOLLOW" and not excused and (len(positives) >= 3 or not substance_negatives):
         return "CAUTION"
     return label
@@ -111,6 +146,87 @@ def settled_flag(flag: Flag, direction: int) -> Flag:
     return "yellow" if flag == "green" else flag
 
 
+def lens_verdicts(output: list[LensJudgement], rubric: Score, signals: list[Signal]) -> list[LensVerdict]:
+    known = {signal.id for signal in signals}
+    by_lens = {item.lens: item for item in output}
+    verdicts = []
+    for lens in LENSES:
+        item = by_lens.get(lens)
+        mine = [signal for signal in signals if lens_of(signal) == lens]
+        verdicts.append(
+            LensVerdict(
+                lens=lens,
+                flag=item.flag if item else "yellow",
+                score=rubric.lenses.get(lens, 50),
+                line=item.line if item else "Too little evidence was gathered for this lens.",
+                action=item.action if item else f"Ask the vendor directly about {LENS_NAMES[lens].lower()}.",
+                signal_ids=[sid for sid in item.signal_ids if sid in known] if item else [s.id for s in mine[:3]],
+            )
+        )
+    return verdicts
+
+
+def fallback_flag(signal: Signal) -> Flag:
+    if signal.direction > 0:
+        return "green"
+    return "red" if signal.status == "contradicted" or signal.risk == "end_of_life" else "yellow"
+
+
+def provisional(url: str, profile: CompanyProfile, signals: list[Signal], why: str) -> Verdict:
+    rubric = score(signals)
+    ranked = sorted(
+        (signal for signal in signals if signal.sources and signal.status != "unverified"),
+        key=lambda signal: abs(points(signal)),
+        reverse=True,
+    )
+    lenses = []
+    for lens in LENSES:
+        mine = [signal for signal in ranked if lens_of(signal) == lens]
+        lenses.append(
+            LensJudgement(
+                lens=lens,
+                flag="yellow",
+                line=mine[0].statement if mine else "Not checked before the verdict had to be written.",
+                action="Check this by hand before relying on it.",
+                signal_ids=[signal.id for signal in mine[:3]],
+            )
+        )
+
+    def axis(value: int) -> AxisScore:
+        return AxisScore(score=value / 100, line="From the rubric only; the judge did not run.")
+
+    return Verdict(
+        url=url,
+        company=profile.name,
+        label=guard(LABEL_OF_DECISION[rubric.decision], signals),
+        confidence=0.2,
+        real=axis(rubric.real),
+        alive=axis(rubric.alive),
+        trust=axis(rubric.trust),
+        summary=(
+            f"Provisional: the automated judge did not finish, so this rests on {len(signals)} signals "
+            f"and a rubric score of {rubric.overall}/100. Check it by hand."
+        ),
+        reasoning=why,
+        score=rubric,
+        lenses=lens_verdicts(lenses, rubric, signals),
+        reasons=[
+            Reason(
+                signal_id=signal.id,
+                text=signal.statement,
+                direction=signal.direction,
+                axis=signal.axis,
+                tier=signal.tier,
+                lens=lens_of(signal),
+                sources=signal.sources,
+                flag=fallback_flag(signal),
+            )
+            for signal in ranked[:6]
+        ],
+        provisional=True,
+    )
+
+
 def argue(ctx: Context, role: str, briefing: str) -> Argument:
     return ctx.claude.structured("argue", Argument, prompt(role), [text_block(briefing)])
 
@@ -119,6 +235,7 @@ def judge(
     ctx: Context,
     profile: CompanyProfile,
     first_impression: str,
+    stack_summary: str,
     signals: list[Signal],
     excluded: set[str],
 ) -> Verdict:
@@ -129,11 +246,14 @@ def judge(
         f"Rubric score: {rubric.overall}/100 (real {rubric.real}, alive {rubric.alive}, trust {rubric.trust}); "
         f"rubric alone suggests: {rubric.decision.replace('_', ' ')}."
         + (f" Deal-breakers: {'; '.join(rubric.caps)}." if rubric.caps else "")
+        + "\nLens scores (weight in the total): "
+        + ", ".join(f"{lens} {rubric.lenses.get(lens, 50)} ({LENS_WEIGHT[lens]:.0%})" for lens in LENSES)
     )
     briefing = (
         f"Company: {profile.name} (legal name: {profile.legal_name or 'unknown'}, website: {ctx.domain}, "
         f"city: {profile.city or 'unknown'}, country: {profile.country or 'unknown'})\n\n"
         f"Buyer's first impression of the website:\n{first_impression}\n\n"
+        f"Technology inspection:\n{stack_summary or 'no technology summary'}\n\n"
         f"Signal counts:\n{tallies(usable)}\n\n{rubric_note}\n\n"
         f"<signals>\n{ledger(usable)}\n</signals>"
     )
@@ -157,6 +277,7 @@ def judge(
             direction=item.direction,
             axis=by_id[item.signal_id].axis,
             tier=by_id[item.signal_id].tier,
+            lens=lens_of(by_id[item.signal_id]),
             sources=by_id[item.signal_id].sources,
             importance=item.importance,
             flag=settled_flag(item.flag, item.direction),
@@ -164,7 +285,15 @@ def judge(
         for item in output.reasons
         if item.signal_id in by_id
     ][:8]
-    written = " ".join([output.summary, output.reasoning, *output.next_steps, *(reason.text for reason in reasons)]).lower()
+    written = " ".join(
+        [
+            output.summary,
+            output.reasoning,
+            *output.next_steps,
+            *(reason.text for reason in reasons),
+            *(item.line for item in output.lenses),
+        ]
+    ).lower()
     highlights = [item for item in output.highlights if item.phrase.strip() and item.phrase.lower() in written][:10]
     return Verdict(
         url=ctx.url,
@@ -179,6 +308,7 @@ def judge(
         summary=output.summary,
         reasoning=output.reasoning,
         score=rubric,
+        lenses=lens_verdicts(output.lenses, rubric, usable),
         next_steps=output.next_steps[:4],
         highlights=highlights,
         reasons=reasons,

@@ -1,17 +1,51 @@
 import math
 
-from models import AxisName, Decision, Label, Score, ScoreLine, Signal
+from models import AxisName, Decision, Label, Lens, RiskKind, Score, ScoreLine, Signal
 
 TIER_FACTOR = {"T0": (0.5, 1.0), "T1": (1.0, 1.0), "T2": (1.5, 1.5), "T3": (2.0, 2.0)}
 STATUS_FACTOR = {"confirmed": 1.0, "observed": 1.0, "contradicted": 1.5, "unverified": 0.5}
-AXIS_WEIGHT: dict[AxisName, float] = {"real": 0.40, "alive": 0.25, "trust": 0.35}
 AXIS_SCALE = 8.0
+LENS_SCALE = 6.0
 BUY_FROM = 70
 CARE_FROM = 45
 DECISION_OF_LABEL: dict[Label, Decision] = {"SOLID": "buy", "CAUTION": "buy_with_care", "HOLLOW": "dont_buy"}
 LABEL_OF_DECISION: dict[Decision, Label] = {decision: label for label, decision in DECISION_OF_LABEL.items()}
 LEVEL: dict[Label, int] = {"SOLID": 2, "CAUTION": 1, "HOLLOW": 0}
 SERIOUS_RISKS = {"breach", "legal", "insolvency"}
+LENSES: list[Lens] = ["product", "reputation", "security", "technology", "business"]
+LENS_WEIGHT: dict[Lens, float] = {
+    "product": 0.25,
+    "security": 0.25,
+    "reputation": 0.20,
+    "technology": 0.15,
+    "business": 0.15,
+}
+LENS_OF_RISK: dict[RiskKind, Lens] = {
+    "breach": "security",
+    "security": "security",
+    "legal": "security",
+    "insolvency": "business",
+    "layoffs": "business",
+    "acquisition": "business",
+    "end_of_life": "product",
+    "other": "security",
+}
+LENS_OF_AXIS: dict[AxisName, Lens] = {"real": "product", "alive": "product", "trust": "security"}
+AXIS_OF_LENS: dict[Lens, AxisName] = {
+    "product": "real",
+    "reputation": "real",
+    "security": "trust",
+    "technology": "alive",
+    "business": "trust",
+}
+
+
+def lens_of(signal: Signal) -> Lens:
+    if signal.lens:
+        return signal.lens
+    if signal.risk:
+        return LENS_OF_RISK[signal.risk]
+    return LENS_OF_AXIS[signal.axis]
 
 
 def points(signal: Signal) -> float:
@@ -20,8 +54,8 @@ def points(signal: Signal) -> float:
     return round(signal.direction * factor * signal.weight * STATUS_FACTOR[signal.status], 2)
 
 
-def axis_score(total: float) -> int:
-    return round(50 + 50 * math.tanh(total / AXIS_SCALE))
+def axis_score(total: float, scale: float = AXIS_SCALE) -> int:
+    return round(50 + 50 * math.tanh(total / scale))
 
 
 def decision_for(overall: int) -> Decision:
@@ -32,10 +66,19 @@ def decision_for(overall: int) -> Decision:
     return "dont_buy"
 
 
+def announced_end(signals: list[Signal]) -> bool:
+    return any(
+        s.risk == "end_of_life" and s.direction < 0 and s.status != "unverified" and (s.tier == "T0" or s.weight >= 2)
+        for s in signals
+    )
+
+
 def deal_breakers(signals: list[Signal], axes: dict[AxisName, int]) -> list[tuple[int, str]]:
     caps: list[tuple[int, str]] = []
     if axes["alive"] < 20:
         caps.append((30, "The product looks discontinued or the company insolvent: capped at 30"))
+    if announced_end(signals):
+        caps.append((40, "The product's end has been announced: capped at 40"))
     if any(s.sources and s.sources[0].title == "Site availability" for s in signals):
         caps.append((40, "The live site did not load during the check: capped at 40"))
     if any(
@@ -53,13 +96,16 @@ def deal_breakers(signals: list[Signal], axes: dict[AxisName, int]) -> list[tupl
 
 def score(signals: list[Signal]) -> Score:
     totals: dict[AxisName, float] = {"real": 0.0, "alive": 0.0, "trust": 0.0}
+    lens_totals: dict[Lens, float] = dict.fromkeys(LENSES, 0.0)
     lines: list[ScoreLine] = []
     for signal in signals:
         value = points(signal)
         totals[signal.axis] += value
+        lens_totals[lens_of(signal)] += value
         lines.append(ScoreLine(axis=signal.axis, points=value, signal_id=signal.id, text=signal.statement, tier=signal.tier))
     axes = {axis: axis_score(total) for axis, total in totals.items()}
-    weighted = round(sum(axes[axis] * weight for axis, weight in AXIS_WEIGHT.items()))
+    lenses = {lens: axis_score(total, LENS_SCALE) for lens, total in lens_totals.items()}
+    weighted = round(sum(lenses[lens] * weight for lens, weight in LENS_WEIGHT.items()))
     caps = deal_breakers(signals, axes)
     overall = min([weighted] + [limit for limit, _ in caps])
     return Score(
@@ -70,6 +116,7 @@ def score(signals: list[Signal]) -> Score:
         decision=decision_for(overall),
         caps=[text for limit, text in caps if limit < weighted],
         lines=sorted(lines, key=lambda line: abs(line.points), reverse=True)[:14],
+        lenses=lenses,
     )
 
 

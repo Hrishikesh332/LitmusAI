@@ -1,3 +1,4 @@
+import logging
 import re
 from urllib.parse import urlparse
 
@@ -5,8 +6,10 @@ from pydantic import BaseModel, Field
 
 from agent.context import Context, quote_found
 from models import Claim, ClaimType, CompanyProfile, Document, Page
-from services.claude import prompt, text_block
+from services.claude import ModelUnavailable, prompt, text_block
 from services.tavily import TavilyUnavailable
+
+logger = logging.getLogger("taste")
 
 PAGE_TYPES: list[tuple[str, str]] = [
     ("legal", r"/(impressum|imprint|legal-notice|legal/imprint|site-notice|mentions-legales)(/|$|\.)"),
@@ -36,6 +39,15 @@ class ExtractedClaim(BaseModel):
     text: str
     quote: str
     source_url: str
+    concern: bool = Field(
+        default=False,
+        description="True when the statement itself should worry a buyer, for example an announced end of life or outdated platform",
+    )
+    ending: bool = Field(
+        default=False,
+        description="True only when the page announces that this product itself is discontinued or shut down, or that its "
+        "development, sale or support ends. False for legacy pages with a successor, renames and products not launched yet",
+    )
 
 
 class ReadOutput(BaseModel):
@@ -48,6 +60,7 @@ class ReadResult(BaseModel):
     documents: list[Document]
     claims: list[Claim]
     sections: dict[str, list[str]]
+    degraded: bool = False
 
 
 def classify(urls: list[str]) -> dict[str, list[str]]:
@@ -67,6 +80,12 @@ def page_type_of(url: str, sections: dict[str, list[str]]) -> str:
     return next((page_type for page_type, found in sections.items() if url in found), "home")
 
 
+def build_corpus(page: Page, documents: list[Document]) -> str:
+    rendered = f"### {page.final_url} (home, as rendered)\n{page.text[:8000]}" if page.text else ""
+    extracted = [f"### {doc.url} ({doc.page_type})\n{doc.text[:7000]}" for doc in documents if doc.text]
+    return "\n\n".join(part for part in [rendered, *extracted] if part)[:80000]
+
+
 def read_site(ctx: Context, page: Page) -> ReadResult:
     ctx.status("Mapping the site")
     root = f"{urlparse(page.final_url).scheme}://{urlparse(page.final_url).netloc}"
@@ -82,24 +101,40 @@ def read_site(ctx: Context, page: Page) -> ReadResult:
     ctx.store.put(page.final_url, page.text + "\n" + page.footer_text)
 
     ctx.status("Listing what the vendor claims about itself")
-    corpus = "\n\n".join(f"### {doc.url} ({doc.page_type})\n{doc.text[:7000]}" for doc in documents if doc.text)[:80000]
-    if page.final_url not in {doc.url for doc in documents}:
-        corpus = f"### {page.final_url} (home)\n{page.text[:8000]}\n\n{corpus}"
-    output = ctx.claude.structured(
-        "read",
-        ReadOutput,
-        prompt("read"),
-        [text_block(f"Vendor website: {page.final_url}\nPage title: {page.title}\n\n<vendor_pages>\n{corpus}\n</vendor_pages>")],
-    )
+    corpus = build_corpus(page, documents)
+    degraded = False
+    try:
+        output = ctx.claude.structured(
+            "read",
+            ReadOutput,
+            prompt("read"),
+            [
+                text_block(
+                    f"Vendor website: {page.final_url}\nPage title: {page.title}\n\n<vendor_pages>\n{corpus}\n</vendor_pages>"
+                )
+            ],
+        )
+    except ModelUnavailable as error:
+        logger.warning("Reading %s without the model: %s", ctx.url, error)
+        output = ReadOutput(profile=CompanyProfile(name=ctx.domain.split(".")[0].title()))
+        degraded = True
     profile = output.profile.model_copy(update={"domain": ctx.domain})
     claims = [
-        Claim(id=ctx.next_id("C"), type=item.type, text=item.text, quote=item.quote, source_url=item.source_url)
+        Claim(
+            id=ctx.next_id("C"),
+            type=item.type,
+            text=item.text,
+            quote=item.quote,
+            source_url=item.source_url,
+            concern=item.concern,
+            ending=item.ending,
+        )
         for item in output.claims
         if quote_found(item.quote, ctx.store.get(item.source_url))
     ][:40]
     ctx.handle.run.company = profile.name
     ctx.handle.run.claims = claims
-    return ReadResult(profile=profile, documents=documents, claims=claims, sections=sections)
+    return ReadResult(profile=profile, documents=documents, claims=claims, sections=sections, degraded=degraded)
 
 
 def extract_documents(ctx: Context, targets: list[str], sections: dict[str, list[str]]) -> list[Document]:

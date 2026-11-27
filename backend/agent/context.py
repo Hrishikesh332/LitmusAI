@@ -8,8 +8,9 @@ from urllib.parse import urlparse
 
 import tldextract
 
+from config import settings
 from models import Check, Step, StepState
-from runs import RunHandle
+from runs import Budget, RunHandle
 from services.browser import Browser
 from services.claude import ClaudeService
 from services.records import RecordsService
@@ -77,6 +78,7 @@ class Context:
     claude: ClaudeService
     wayback: WaybackService
     records: RecordsService
+    budget: Budget
     store: TextStore = field(default_factory=TextStore)
     counter: itertools.count = field(default_factory=lambda: itertools.count(1))
     counter_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -85,14 +87,16 @@ class Context:
     @classmethod
     def create(cls, handle: RunHandle) -> "Context":
         site = SiteClient(handle.tally)
+        budget = Budget(handle.time_limit, settings.verdict_reserve)
         return cls(
             handle=handle,
             url=handle.run.url,
             domain=registrable_domain(handle.run.url),
             site=site,
             browser=Browser(site),
-            tavily=TavilyService(handle.tally),
-            claude=ClaudeService(handle.tally),
+            tavily=TavilyService(handle.tally, handle.checkpoint),
+            claude=ClaudeService(handle.tally, budget, handle.cancelled),
+            budget=budget,
             wayback=WaybackService(),
             records=RecordsService(),
         )
@@ -106,9 +110,11 @@ class Context:
         return host == self.domain or host.endswith(f".{self.domain}")
 
     def status(self, text: str) -> None:
+        self.handle.checkpoint()
         self.handle.status(text)
 
     def report(self, check: Check) -> None:
+        self.handle.checkpoint()
         with self.trail_lock:
             checks = self.handle.run.checks
             index = next((position for position, item in enumerate(checks) if item.id == check.id), None)
@@ -119,6 +125,7 @@ class Context:
         self.handle.emit("check", check)
 
     def step(self, step_id: str, state: StepState, detail: str = "", seconds: float = 0) -> None:
+        self.handle.checkpoint()
         with self.trail_lock:
             steps = self.handle.run.steps
             current = next(item for item in steps if item.id == step_id)

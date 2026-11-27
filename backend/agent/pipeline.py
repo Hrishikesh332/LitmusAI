@@ -5,18 +5,20 @@ from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from agent.audit import fact_check
 from agent.context import Context
 from agent.evidence import needs_rejudge, prove, shoot_sources
 from agent.facts import gather
-from agent.judge import judge
+from agent.judge import judge, provisional
 from agent.look import LookResult, annotate, look_at, with_focus
 from agent.probe import probe
 from agent.read import ReadResult, read_site
+from agent.stack import StackResult, inspect
 from agent.verify import verify
 from models import Finding, Ledger, Page, Signal, Verdict
-from runs import RunHandle
+from runs import Cancelled, RunHandle
 from services.browser import BotWallError
-from services.claude import ModelUnavailable
+from services.claude import ModelUnavailable, NotSignedIn
 from services.tavily import TavilyUnavailable
 from services.wayback import playable
 
@@ -30,9 +32,11 @@ STEPS = [
     ("look", "Look like a buyer"),
     ("facts", "Check the records"),
     ("probe", "Test the product"),
+    ("stack", "Inspect the technology"),
     ("verify", "Verify every claim"),
     ("judge", "Weigh both sides"),
     ("prove", "Prove every reason"),
+    ("audit", "Fact-check the wording"),
 ]
 
 Node = Callable[["State"], "State"]
@@ -44,6 +48,7 @@ class State(TypedDict, total=False):
     seeing: LookResult
     fact_signals: list[Signal]
     probe_signals: list[Signal]
+    stack: StackResult
     check_signals: list[Signal]
     draft: Verdict
     verdict: Verdict
@@ -53,7 +58,13 @@ class State(TypedDict, total=False):
 
 
 def all_signals(state: State) -> list[Signal]:
-    return state.get("fact_signals", []) + state.get("probe_signals", []) + state.get("check_signals", [])
+    stack = state.get("stack")
+    return (
+        state.get("fact_signals", [])
+        + state.get("probe_signals", [])
+        + (stack.signals if stack else [])
+        + state.get("check_signals", [])
+    )
 
 
 def capture_page(ctx: Context) -> Page:
@@ -62,16 +73,21 @@ def capture_page(ctx: Context) -> Page:
         page = ctx.browser.capture(ctx.url, ctx.handle.assets)
     except BotWallError as error:
         ctx.status("The live site would not open, so reading its latest archived copy")
-        snapshot = ctx.wayback.available(ctx.url)
-        if not snapshot:
-            raise
-        earlier = [item["url"] for item in reversed(ctx.wayback.yearly(ctx.domain))][1:4]
+        root = f"https://{ctx.domain}/"
+        snapshot = ctx.wayback.available(ctx.url) or ctx.wayback.available(root)
+        earlier = [item["url"] for item in reversed(ctx.wayback.yearly(ctx.domain))][:4]
+        candidates = [candidate for candidate in dict.fromkeys([snapshot, *earlier]) if candidate][:4]
         archived = None
-        for candidate in [snapshot, *earlier]:
-            archived = ctx.browser.capture(playable(candidate), ctx.handle.assets)
+        for candidate in candidates:
+            try:
+                archived = ctx.browser.capture(playable(candidate), ctx.handle.assets)
+            except BotWallError:
+                continue
             if "unstyled" not in archived.meta:
                 break
             ctx.status("That archived copy lost its styling, so trying an earlier one")
+        if archived is None:
+            raise error
         page = archived.model_copy(
             update={"via_archive": True, "final_url": ctx.url, "meta": {**archived.meta, "capture_error": str(error)}}
         )
@@ -157,7 +173,11 @@ def build_graph(ctx: Context) -> Any:
         return {"reading": read_site(ctx, state["page"])}
 
     def look_node(state: State) -> State:
-        return {"seeing": look_at(ctx, state["page"])}
+        try:
+            return {"seeing": look_at(ctx, state["page"])}
+        except ModelUnavailable as error:
+            logger.warning("Skipped the visual check for %s: %s", ctx.url, error)
+            return {"seeing": LookResult(first_impression="", findings=[], concerns={})}
 
     def facts_node(state: State) -> State:
         reading = state["reading"]
@@ -166,6 +186,16 @@ def build_graph(ctx: Context) -> Any:
     def probe_node(state: State) -> State:
         reading = state["reading"]
         return {"probe_signals": probe(ctx, state["page"], reading.documents, reading.sections)}
+
+    def stack_node(state: State) -> State:
+        reading = state["reading"]
+        try:
+            return {"stack": inspect(ctx, state["page"], reading.documents, reading.claims)}
+        except NotSignedIn:
+            raise
+        except Exception:
+            logger.exception("Technology step failed for %s", ctx.url)
+            return {"stack": StackResult()}
 
     def verify_node(state: State) -> State:
         page, reading, seeing = state["page"], state["reading"], state["seeing"]
@@ -179,24 +209,36 @@ def build_graph(ctx: Context) -> Any:
         return {"check_signals": signals}
 
     def judge_node(state: State) -> State:
-        verdict = judge(
-            ctx,
-            state["reading"].profile,
-            state["seeing"].first_impression,
-            all_signals(state),
-            set(state.get("excluded", [])),
-        )
+        reading, signals, excluded = state["reading"], all_signals(state), set(state.get("excluded", []))
+        try:
+            verdict = judge(ctx, reading.profile, state["seeing"].first_impression, state["stack"].summary, signals, excluded)
+        except ModelUnavailable as error:
+            logger.warning("Falling back to the rubric for %s: %s", ctx.url, error)
+            usable = [signal for signal in signals if signal.id not in excluded]
+            verdict = provisional(ctx.url, reading.profile, usable, str(error))
+        if reading.degraded and not verdict.provisional:
+            summary = f"Provisional: the vendor's pages could not be analysed. {verdict.summary}"
+            verdict = verdict.model_copy(update={"provisional": True, "summary": summary})
         return {"draft": verdict, "attempts": state.get("attempts", 0) + 1}
 
     def prove_node(state: State) -> State:
         proven, failed = prove(ctx, state["draft"], all_signals(state))
-        proven = shoot_sources(ctx, attach_visuals(proven, all_signals(state), ctx.handle.run.findings))
+        proven = attach_visuals(proven, all_signals(state), ctx.handle.run.findings)
+        if ctx.budget.left("prove") > 30:
+            proven = shoot_sources(ctx, proven)
         return {"verdict": proven, "failed": failed, "excluded": state.get("excluded", []) + failed}
 
+    def audit_node(state: State) -> State:
+        verdict = state["verdict"]
+        if verdict.provisional:
+            return {"verdict": verdict}
+        return {"verdict": fact_check(ctx, verdict, all_signals(state))}
+
     def route(state: State) -> str:
-        if state["attempts"] < MAX_JUDGEMENTS and needs_rejudge(state["draft"], state["failed"], state["verdict"]):
+        again = state["attempts"] < MAX_JUDGEMENTS and not state["draft"].provisional and ctx.budget.left("judge") > 90
+        if again and needs_rejudge(state["draft"], state["failed"], state["verdict"]):
             return "judge"
-        return END
+        return "audit"
 
     def verified(update: State) -> str:
         signals = update["check_signals"]
@@ -210,9 +252,14 @@ def build_graph(ctx: Context) -> Any:
         "look": (look_node, lambda u: f"{len(u['seeing'].findings)} things pinned"),
         "facts": (facts_node, lambda u: f"{len(u['fact_signals'])} records"),
         "probe": (probe_node, lambda u: f"{len(u['probe_signals'])} product signals"),
+        "stack": (stack_node, lambda u: f"{len(u['stack'].signals)} technology signals"),
         "verify": (verify_node, verified),
         "judge": (judge_node, lambda u: f"{u['draft'].label.title()} at {u['draft'].confidence:.0%}"),
         "prove": (prove_node, lambda u: f"{len(u['verdict'].reasons)} reasons proven"),
+        "audit": (
+            audit_node,
+            lambda u: f"{len(u['verdict'].corrections)} sentences corrected" if u["verdict"].fact_checked else "Not run",
+        ),
     }
     graph = StateGraph(State)
     for step_id, (node, describe) in nodes.items():
@@ -222,15 +269,17 @@ def build_graph(ctx: Context) -> Any:
     graph.add_edge("capture", "look")
     graph.add_edge("read", "facts")
     graph.add_edge("read", "probe")
+    graph.add_edge("read", "stack")
     graph.add_edge(["read", "look"], "verify")
-    graph.add_edge(["facts", "probe", "verify"], "judge")
+    graph.add_edge(["facts", "probe", "stack", "verify"], "judge")
     graph.add_edge("judge", "prove")
-    graph.add_conditional_edges("prove", route, ["judge", END])
+    graph.add_conditional_edges("prove", route, ["judge", "audit"])
+    graph.add_edge("audit", END)
     return graph.compile()
 
 
 def friendly(error: Exception) -> str:
-    if isinstance(error, (BotWallError, ModelUnavailable, TavilyUnavailable)):
+    if isinstance(error, (BotWallError, ModelUnavailable, NotSignedIn, TavilyUnavailable)):
         return str(error)
     return f"The investigation stopped unexpectedly: {error}"
 
@@ -242,13 +291,18 @@ def run_pipeline(handle: RunHandle) -> None:
     ctx.plan_steps(STEPS)
     try:
         final = build_graph(ctx).invoke({}, {"recursion_limit": 30})
+        if not handle.conclude("done"):
+            return
         handle.run.signals = all_signals(final)
         handle.run.verdict = final["verdict"]
-        handle.run.status = "done"
         handle.emit("verdict", final["verdict"])
+    except Cancelled:
+        logger.info("Run %s was cancelled", handle.run.id)
+        return
     except Exception as error:
+        if not handle.conclude("failed"):
+            return
         logger.exception("Run %s failed", handle.run.id)
-        handle.run.status = "failed"
         handle.run.error = friendly(error)
     handle.run.ledger = Ledger(
         tavily_credits=round(handle.tally.value("tavily_credits"), 1),

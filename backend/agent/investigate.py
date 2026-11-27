@@ -5,13 +5,14 @@ from pydantic import BaseModel, Field
 from agent.context import NOT_EVIDENCE, Context, host_of, quote_found
 from agent.recipes import TIER_OF, SourceType
 from config import settings
-from models import AxisName, Check, CompanyProfile, Link, Signal, Source
+from models import AxisName, Check, CompanyProfile, Lens, Link, Signal, Source
 from services.claude import prompt, text_block
 
 
 class FoundSignal(BaseModel):
     statement: str
     axis: AxisName
+    lens: Lens
     direction: Literal[1, -1]
     source_type: SourceType
     strength: int = Field(ge=1, le=3)
@@ -136,6 +137,7 @@ def investigate(ctx: Context, profile: CompanyProfile, signals: list[Signal]) ->
                 weight=item.strength,
                 status="confirmed" if item.direction > 0 or item.axis == "trust" else "contradicted",
                 sources=[Source(url=item.source_url, title=seen[item.source_url], quote=item.quote, kind="search")],
+                lens=item.lens,
             )
         )
     return found

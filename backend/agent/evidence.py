@@ -41,7 +41,7 @@ def prove(ctx: Context, verdict: Verdict, signals: list[Signal]) -> tuple[Verdic
             failed.append(reason.signal_id)
 
     def attach(position: int, reason: Reason) -> Reason:
-        save = position < settings.archive_top_reasons
+        save = position < settings.archive_top_reasons and ctx.budget.left("prove") > 60
         return reason.model_copy(update={"sources": [archived(ctx, source, save) for source in reason.sources[:2]]})
 
     with ThreadPoolExecutor(max_workers=4) as pool:

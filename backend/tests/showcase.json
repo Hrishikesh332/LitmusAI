@@ -1,0 +1,10 @@
+[
+  {"url": "https://posthog.com/", "label": "SOLID", "case": "Open-source startup, fast shipping, strong independent footprint"},
+  {"url": "https://attio.com/", "label": "SOLID", "case": "Young, well-funded CRM startup: tests that youth alone is not hollow"},
+  {"url": "https://plausible.io/", "label": "SOLID", "case": "Small bootstrapped vendor with customers confirming on their own sites"},
+  {"url": "https://www.personio.com/", "label": "SOLID", "case": "Scale-up with layoffs on record: risk noted, not a deal-breaker"},
+  {"url": "https://www.lastpass.com/", "label": "CAUTION", "case": "Real product with serious breach and regulator history"},
+  {"url": "https://awork.com/", "label": "CAUTION", "case": "Claims on the site that independent press contradicts"},
+  {"url": "https://builder.ai/", "label": "HOLLOW", "case": "Polished AI startup that collapsed into insolvency; site now dead"},
+  {"url": "https://quibi.com/", "label": "HOLLOW", "case": "Famous brand domain now reused by an anonymous affiliate site"}
+]

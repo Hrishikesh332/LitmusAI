@@ -1,5 +1,6 @@
 import math
 import threading
+from collections.abc import Callable
 from typing import Any
 
 from tavily import (
@@ -35,7 +36,8 @@ class TavilyUnavailable(Exception):
 
 
 class TavilyService:
-    def __init__(self, tally: Tally) -> None:
+    def __init__(self, tally: Tally, checkpoint: Callable[[], None] = lambda: None) -> None:
+        self.checkpoint = checkpoint
         self.client = TavilyClient(api_key=settings.tavily_api_key or None)
         self.tally = tally
         self.lock = threading.Lock()
@@ -55,6 +57,7 @@ class TavilyService:
         self.tally.add("tavily_credits", spent)
 
     def call(self, endpoint: str, estimate: float, priority: int, params: dict[str, Any]) -> dict[str, Any]:
+        self.checkpoint()
         key = {"endpoint": endpoint, **params}
         cached = cache.get("tavily", key)
         if cached is not None:
@@ -63,6 +66,7 @@ class TavilyService:
             return {"skipped": True, "results": []}
         try:
             with gate:
+                self.checkpoint()
                 response = getattr(self.client, endpoint)(**params)
         except (InvalidAPIKeyError, MissingAPIKeyError) as error:
             self.settle(estimate, 0)

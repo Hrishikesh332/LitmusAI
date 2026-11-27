@@ -1,5 +1,6 @@
 import json
 import threading
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Iterator
@@ -9,10 +10,25 @@ from typing import Any
 from pydantic import BaseModel
 
 from config import settings
-from models import Run
+from models import Run, RunStatus
 
-TERMINAL_EVENTS = {"run.finished", "run.failed"}
+TERMINAL_EVENTS = {"run.finished", "run.failed", "run.cancelled"}
 KEEPALIVE_SECONDS = 15
+VERDICT_STEPS = {"argue", "judge", "prove", "audit"}
+
+
+class Cancelled(BaseException):
+    pass
+
+
+class Budget:
+    def __init__(self, limit: float, reserve: float) -> None:
+        self.end = time.monotonic() + limit
+        self.reserve = min(reserve, limit / 2)
+
+    def left(self, step: str) -> float:
+        held_back = 0 if step in VERDICT_STEPS else self.reserve
+        return self.end - held_back - time.monotonic()
 
 
 class Tally:
@@ -37,6 +53,8 @@ class RunHandle:
         self.events: list[tuple[str, Any]] = []
         self.condition = threading.Condition()
         self.finished = False
+        self.cancelled = threading.Event()
+        self.time_limit: float = settings.case_time_limit
 
     @property
     def folder(self) -> Path:
@@ -54,6 +72,8 @@ class RunHandle:
     def emit(self, event: str, data: Any) -> None:
         payload = data.model_dump(mode="json") if isinstance(data, BaseModel) else data
         with self.condition:
+            if self.finished:
+                return
             self.events.append((event, payload))
             if event in TERMINAL_EVENTS:
                 self.finished = True
@@ -61,6 +81,25 @@ class RunHandle:
 
     def status(self, text: str) -> None:
         self.emit("status", {"text": text})
+
+    def checkpoint(self) -> None:
+        if self.cancelled.is_set():
+            raise Cancelled
+
+    def conclude(self, status: RunStatus) -> bool:
+        with self.condition:
+            if self.run.status != "running":
+                return False
+            self.run.status = status
+            return True
+
+    def cancel(self) -> bool:
+        if not self.conclude("cancelled"):
+            return False
+        self.cancelled.set()
+        self.save()
+        self.emit("run.cancelled", {})
+        return True
 
     def save(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -136,7 +175,9 @@ def replay_events(run: Run) -> list[tuple[str, Any]]:
         events.append(("evidence", {"image": run.evidence_image}))
     if run.verdict:
         events.append(("verdict", run.verdict.model_dump(mode="json")))
-    if run.status == "failed":
+    if run.status == "cancelled":
+        events.append(("run.cancelled", {}))
+    elif run.status == "failed":
         events.append(("run.failed", {"message": run.error or "The run failed."}))
     else:
         events.append(("run.finished", run.ledger.model_dump(mode="json")))
