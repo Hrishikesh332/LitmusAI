@@ -1,4 +1,4 @@
-import type { Check, Finding, Ledger, Run, Signal, Step, Verdict } from "@/lib/types";
+import type { Check, Finding, Ledger, Preview, Run, Signal, Step, Verdict } from "@/lib/types";
 
 export const apiBase = (process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:5001").replace(/\/+$/, "");
 
@@ -66,11 +66,46 @@ export function assetUrl(path: string): string {
   return `${apiBase}${path.startsWith("/") ? path : `/${path}`}`;
 }
 
-export async function startRun(url: string): Promise<string> {
+const previews = new Map<string, Promise<Preview | null>>();
+const settledPreviews = new Map<string, Preview | null>();
+const previewQueue: (() => void)[] = [];
+let previewsInFlight = 0;
+
+export function settledPreview(url: string): Preview | null | undefined {
+  return settledPreviews.get(url);
+}
+
+export function loadPreview(url: string): Promise<Preview | null> {
+  const known = previews.get(url);
+  if (known) return known;
+  const pending = new Promise<Preview | null>((resolve) => {
+    previewQueue.push(() => {
+      previewsInFlight += 1;
+      fetch(`${apiBase}/api/preview?url=${encodeURIComponent(url)}`)
+        .then((response) => (response.ok ? (response.json() as Promise<Preview>) : null))
+        .catch(() => null)
+        .then((preview) => {
+          settledPreviews.set(url, preview);
+          resolve(preview);
+          previewsInFlight -= 1;
+          drainPreviews();
+        });
+    });
+    drainPreviews();
+  });
+  previews.set(url, pending);
+  return pending;
+}
+
+function drainPreviews() {
+  while (previewsInFlight < 4 && previewQueue.length > 0) previewQueue.shift()?.();
+}
+
+export async function startRun(url: string, fresh = false): Promise<string> {
   const response = await fetch(`${apiBase}/api/runs`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify({ url, fresh }),
   });
   if (!response.ok) throw await errorFrom(response);
   const body = (await response.json()) as { run_id: string };

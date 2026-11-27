@@ -1,4 +1,6 @@
 import json
+import logging
+import re
 import threading
 import time
 import uuid
@@ -6,15 +8,19 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel
 
 from config import settings
 from models import Run, RunStatus
 
+logger = logging.getLogger("taste")
+
 TERMINAL_EVENTS = {"run.finished", "run.failed", "run.cancelled"}
 KEEPALIVE_SECONDS = 15
 VERDICT_STEPS = {"argue", "judge", "prove", "audit"}
+INDEX_PAGE = re.compile(r"^/index\.(html?|php)$", re.IGNORECASE)
 
 
 class Cancelled(BaseException):
@@ -103,7 +109,9 @@ class RunHandle:
 
     def save(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        (self.folder / "run.json").write_text(self.run.model_dump_json(indent=2))
+        draft = self.folder / ".run.json.tmp"
+        draft.write_text(self.run.model_dump_json(indent=2))
+        draft.replace(self.folder / "run.json")
 
     def stream(self) -> Iterator[str]:
         position = 0
@@ -126,27 +134,68 @@ def new_handle(url: str) -> RunHandle:
     return RunHandle(Run(id=uuid.uuid4().hex[:12], url=url))
 
 
+def url_key(url: str) -> str:
+    parsed = urlparse(url)
+    path = INDEX_PAGE.sub("", parsed.path).rstrip("/")
+    return f"{parsed.netloc.lower().removeprefix('www.')}{path}"
+
+
+def load_run(path: Path) -> Run | None:
+    try:
+        return Run.model_validate_json(path.read_text())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        logger.warning("Could not read the saved run %s", path, exc_info=True)
+        return None
+
+
+def is_final(run: Run) -> bool:
+    return run.verdict is not None and not run.verdict.provisional
+
+
+def saved_result(url: str) -> Run | None:
+    key = url_key(url)
+    stored = (load_run(path) for path in settings.runs_dir.glob("*/run.json"))
+    matches = (run for run in stored if run and run.status == "done" and is_final(run) and url_key(run.url) == key)
+    return max(matches, key=lambda run: run.created_at, default=None)
+
+
 class RunRegistry:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.handles: dict[str, RunHandle] = {}
+        self.workers: dict[str, threading.Thread] = {}
 
-    def start(self, url: str, execute: Callable[[RunHandle], None]) -> RunHandle:
-        handle = new_handle(url)
+    def start(self, url: str, execute: Callable[[RunHandle], None], fresh: bool = False) -> tuple[str, bool]:
         with self.lock:
+            existing = self.running(url) or (None if fresh else saved_result(url))
+            if existing:
+                return existing.id, True
+            handle = new_handle(url)
+            worker = threading.Thread(target=execute, args=(handle,), daemon=True)
             self.handles[handle.run.id] = handle
-        threading.Thread(target=execute, args=(handle,), daemon=True).start()
-        return handle
+            self.workers[handle.run.id] = worker
+            worker.start()
+        return handle.run.id, False
+
+    def running(self, url: str) -> Run | None:
+        key = url_key(url)
+        for run_id, handle in self.handles.items():
+            alive = self.workers[run_id].is_alive() and not handle.finished
+            if alive and handle.run.status in {"running", "done"} and url_key(handle.run.url) == key:
+                return handle.run
+        return None
 
     def get(self, run_id: str) -> RunHandle | None:
         with self.lock:
             handle = self.handles.get(run_id)
         if handle:
             return handle
-        stored = settings.runs_dir / run_id / "run.json"
-        if not stored.exists():
+        run = load_run(settings.runs_dir / run_id / "run.json")
+        if run is None:
             return None
-        restored = RunHandle(Run.model_validate_json(stored.read_text()))
+        restored = RunHandle(run)
         restored.events = replay_events(restored.run)
         restored.finished = True
         return restored

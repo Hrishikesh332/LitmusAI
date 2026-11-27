@@ -6,7 +6,7 @@ import type { Step, StepState } from "@/lib/types";
 
 const parallelGroups: readonly (readonly string[])[] = [
   ["read", "look"],
-  ["facts", "probe", "verify"],
+  ["facts", "probe", "stack", "comply", "verify"],
 ];
 
 const railColors: Record<StepState, string> = {

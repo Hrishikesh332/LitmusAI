@@ -6,10 +6,13 @@ from pydantic import BaseModel, Field
 
 from agent.context import Context, host_of
 from agent.score import (
-    LABEL_OF_DECISION,
+    GREEN_FROM,
+    LABEL_OF_FLAG,
     LENS_WEIGHT,
     LENSES,
+    YELLOW_FROM,
     announced_end,
+    borderline,
     lens_of,
     points,
     reconcile,
@@ -37,7 +40,10 @@ LENS_NAMES: dict[Lens, str] = {
     "technology": "Technology",
     "business": "Business",
 }
-from services.claude import prompt, text_block
+from services.claude import ModelUnavailable, prompt, text_block
+
+EXTRA_VOTES = 2
+REVOTE_FLOOR = 60
 
 
 class Argument(BaseModel):
@@ -48,7 +54,7 @@ class JudgedReason(BaseModel):
     signal_id: str
     text: str
     direction: Literal[1, -1] = Field(description="1 if this reason counts for trusting the vendor, -1 if it counts against")
-    importance: Importance = Field(description="How much this reason should weigh on a buyer's decision")
+    importance: Importance = Field(description="How much this reason should weigh on the overall verdict")
     flag: Flag = Field(
         description="green for a reassuring signal, yellow for something to check or watch, red for a deal-breaker"
     )
@@ -57,10 +63,10 @@ class JudgedReason(BaseModel):
 class LensJudgement(BaseModel):
     lens: Lens
     flag: Flag = Field(
-        description="green when this lens is reassuring, yellow when the buyer must check something, red for a deal-breaker"
+        description="green when this lens is reassuring, yellow when something needs checking, red for a deal-breaker"
     )
     line: str = Field(description="One specific sentence on what the evidence shows for this lens")
-    action: str = Field(description="One concrete thing the buyer should do about this lens before signing")
+    action: str = Field(description="One concrete thing to do about this lens before relying on the vendor")
     signal_ids: list[str] = Field(default_factory=list)
 
 
@@ -112,7 +118,7 @@ def tallies(signals: list[Signal]) -> str:
 
 
 def strong_positives(signals: list[Signal]) -> list[Signal]:
-    return [s for s in signals if s.direction > 0 and s.status == "confirmed" and s.tier in ("T2", "T3")]
+    return [s for s in signals if s.direction > 0 and s.status == "confirmed" and s.tier in ("T2", "T3") and not s.coverage]
 
 
 def breaches_of_trust(signals: list[Signal]) -> list[Signal]:
@@ -146,6 +152,14 @@ def settled_flag(flag: Flag, direction: int) -> Flag:
     return "yellow" if flag == "green" else flag
 
 
+def banded(score: int, flag: Flag) -> int:
+    if flag == "green":
+        return max(score, GREEN_FROM)
+    if flag == "yellow":
+        return min(max(score, YELLOW_FROM), GREEN_FROM - 1)
+    return min(score, YELLOW_FROM - 1)
+
+
 def lens_verdicts(output: list[LensJudgement], rubric: Score, signals: list[Signal]) -> list[LensVerdict]:
     known = {signal.id for signal in signals}
     by_lens = {item.lens: item for item in output}
@@ -153,11 +167,12 @@ def lens_verdicts(output: list[LensJudgement], rubric: Score, signals: list[Sign
     for lens in LENSES:
         item = by_lens.get(lens)
         mine = [signal for signal in signals if lens_of(signal) == lens]
+        flag: Flag = item.flag if item else "yellow"
         verdicts.append(
             LensVerdict(
                 lens=lens,
-                flag=item.flag if item else "yellow",
-                score=rubric.lenses.get(lens, 50),
+                flag=flag,
+                score=banded(rubric.lenses.get(lens, 50), flag),
                 line=item.line if item else "Too little evidence was gathered for this lens.",
                 action=item.action if item else f"Ask the vendor directly about {LENS_NAMES[lens].lower()}.",
                 signal_ids=[sid for sid in item.signal_ids if sid in known] if item else [s.id for s in mine[:3]],
@@ -198,7 +213,7 @@ def provisional(url: str, profile: CompanyProfile, signals: list[Signal], why: s
     return Verdict(
         url=url,
         company=profile.name,
-        label=guard(LABEL_OF_DECISION[rubric.decision], signals),
+        label=guard(LABEL_OF_FLAG[rubric.decision], signals),
         confidence=0.2,
         real=axis(rubric.real),
         alive=axis(rubric.alive),
@@ -231,6 +246,29 @@ def argue(ctx: Context, role: str, briefing: str) -> Argument:
     return ctx.claude.structured("argue", Argument, prompt(role), [text_block(briefing)])
 
 
+def majority(votes: list[Label]) -> Label:
+    top, count = Counter(votes).most_common(1)[0]
+    return top if count * 2 > len(votes) else "CAUTION"
+
+
+def agreement(verdict: Verdict) -> str:
+    if len(verdict.votes) < 2:
+        return ""
+    return f", {verdict.votes.count(verdict.label)} of {len(verdict.votes)} judges agreed"
+
+
+def revote(ctx: Context, content: list) -> list[JudgeOutput]:
+    def one(_: int) -> JudgeOutput | None:
+        try:
+            return ctx.claude.structured("revote", JudgeOutput, prompt("judge"), content)
+        except ModelUnavailable:
+            return None
+
+    with ThreadPoolExecutor(max_workers=EXTRA_VOTES) as pool:
+        outputs = list(pool.map(one, range(EXTRA_VOTES)))
+    return [output for output in outputs if output]
+
+
 def judge(
     ctx: Context,
     profile: CompanyProfile,
@@ -244,16 +282,22 @@ def judge(
     rubric = score(usable)
     rubric_note = (
         f"Rubric score: {rubric.overall}/100 (real {rubric.real}, alive {rubric.alive}, trust {rubric.trust}); "
-        f"rubric alone suggests: {rubric.decision.replace('_', ' ')}."
+        f"rubric alone suggests: {rubric.decision.title()}."
         + (f" Deal-breakers: {'; '.join(rubric.caps)}." if rubric.caps else "")
         + "\nLens scores (weight in the total): "
         + ", ".join(f"{lens} {rubric.lenses.get(lens, 50)} ({LENS_WEIGHT[lens]:.0%})" for lens in LENSES)
     )
+    passes = [
+        f"- {check.title} {check.outcome}"
+        for check in ctx.handle.run.checks
+        if check.step == "comply" and check.state == "confirmed"
+    ]
     briefing = (
         f"Company: {profile.name} (legal name: {profile.legal_name or 'unknown'}, website: {ctx.domain}, "
         f"city: {profile.city or 'unknown'}, country: {profile.country or 'unknown'})\n\n"
-        f"Buyer's first impression of the website:\n{first_impression}\n\n"
+        f"First impression of the website:\n{first_impression}\n\n"
         f"Technology inspection:\n{stack_summary or 'no technology summary'}\n\n"
+        f"Security and compliance checks the website passed (direct checks, not ledger signals):\n{chr(10).join(passes) or '- none passed or none ran'}\n\n"
         f"Signal counts:\n{tallies(usable)}\n\n{rubric_note}\n\n"
         f"<signals>\n{ledger(usable)}\n</signals>"
     )
@@ -263,12 +307,15 @@ def judge(
         prosecution_text = prosecution.result().argument
         defense_text = defense.result().argument
     ctx.status("Reaching a verdict")
-    output = ctx.claude.structured(
-        "judge",
-        JudgeOutput,
-        prompt("judge"),
-        [text_block(f"{briefing}\n\n<prosecution>\n{prosecution_text}\n</prosecution>\n\n<defense>\n{defense_text}\n</defense>")],
-    )
+    content = [text_block(f"{briefing}\n\n<prosecution>\n{prosecution_text}\n</prosecution>\n\n<defense>\n{defense_text}\n</defense>")]
+    outputs = [ctx.claude.structured("judge", JudgeOutput, prompt("judge"), content)]
+    if borderline(rubric.overall) and ctx.budget.left("revote") > REVOTE_FLOOR:
+        ctx.status(f"A close call at {rubric.overall}/100, so two more judges weigh the same evidence")
+        outputs += revote(ctx, content)
+    votes = [reconcile(guard(item.label, usable), rubric) for item in outputs]
+    label = majority(votes)
+    output = next((item for item, vote in zip(outputs, votes) if vote == label), outputs[0])
+    share = max(votes.count(label), 1) / len(votes)
     by_id = {signal.id: signal for signal in usable}
     reasons = [
         Reason(
@@ -300,8 +347,8 @@ def judge(
         company=output.company or profile.name,
         product=output.product,
         vendor=output.vendor,
-        label=reconcile(guard(output.label, usable), rubric),
-        confidence=output.confidence,
+        label=label,
+        confidence=min(output.confidence, share),
         real=output.real,
         alive=output.alive,
         trust=output.trust,
@@ -314,4 +361,5 @@ def judge(
         reasons=reasons,
         prosecution=prosecution_text,
         defense=defense_text,
+        votes=votes,
     )

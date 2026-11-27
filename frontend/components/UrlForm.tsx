@@ -44,6 +44,7 @@ export default function UrlForm({
       const runId = await startRun(url);
       rememberCheck({ runId, url, at: Date.now() });
       router.push(`/r/${encodeURIComponent(runId)}`);
+      setStarting(null);
     } catch (failure) {
       setError(
         failure instanceof ApiError

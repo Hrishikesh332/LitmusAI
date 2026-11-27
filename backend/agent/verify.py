@@ -45,7 +45,7 @@ class Judgement(BaseModel):
     quote: str
     source_type: SourceType
     strength: int = Field(ge=1, le=3)
-    good_for_buyer: bool
+    reassuring: bool
     risk_kind: Literal["breach", "security", "legal", "insolvency", "layoffs", "acquisition", "end_of_life", "other", "none"] = (
         "none"
     )
@@ -126,10 +126,10 @@ def assess(ctx: Context, profile: CompanyProfile, task: Task, results: list[dict
             direction = 1 if judgement.stance == "supports" else -1
             status = "confirmed" if judgement.stance == "supports" else "contradicted"
         else:
-            direction = 1 if judgement.good_for_buyer else -1
+            direction = 1 if judgement.reassuring else -1
             status = "confirmed" if judgement.stance == "supports" else "contradicted"
         tier = "T0" if ctx.owned_by_vendor(result["url"]) else TIER_OF[judgement.source_type]
-        ending = judgement.risk_kind == "end_of_life" and judgement.stance == "supports" and not judgement.good_for_buyer
+        ending = judgement.risk_kind == "end_of_life" and judgement.stance == "supports" and not judgement.reassuring
         if ending:
             direction, status = -1, "confirmed"
         signals.append(

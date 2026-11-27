@@ -1,7 +1,7 @@
 import type {
   AxisName,
+  BoxSource,
   CheckState,
-  Decision,
   Flag,
   Importance,
   Label,
@@ -9,7 +9,6 @@ import type {
   PinState,
   Reason,
   SourceKind,
-  Tier,
 } from "@/lib/types";
 
 export type Tone = "pending" | "neutral" | "good" | "bad" | "unsure";
@@ -17,7 +16,7 @@ export type Tone = "pending" | "neutral" | "good" | "bad" | "unsure";
 export const axisNames: Record<AxisName, string> = {
   real: "Real",
   alive: "Alive",
-  trust: "Trustworthy",
+  trust: "Secure and compliant",
 };
 
 export const lensOrder: Lens[] = ["product", "reputation", "security", "technology", "business"];
@@ -25,7 +24,7 @@ export const lensOrder: Lens[] = ["product", "reputation", "security", "technolo
 export const lensNames: Record<Lens, string> = {
   product: "Product",
   reputation: "Reputation",
-  security: "Security",
+  security: "Security & compliance",
   technology: "Technology",
   business: "Business",
 };
@@ -33,7 +32,7 @@ export const lensNames: Record<Lens, string> = {
 export const lensQuestions: Record<Lens, string> = {
   product: "Does it exist, and do the features work?",
   reputation: "What do others say, and is the proof real?",
-  security: "Is it safe with your data and systems?",
+  security: "Does it pass security and compliance checks?",
   technology: "Is the stack current for today?",
   business: "Who owns it, and will it last?",
 };
@@ -46,29 +45,10 @@ export const lensWeights: Record<Lens, number> = {
   business: 15,
 };
 
-export const tierNames: Record<Tier, string> = {
-  T0: "Vendor’s own site",
-  T1: "Time",
-  T2: "Third-party record",
-  T3: "Independent people",
-};
-
-export const labelDecisions: Record<Label, Decision> = {
-  SOLID: "buy",
-  CAUTION: "buy_with_care",
-  HOLLOW: "dont_buy",
-};
-
-export const decisionWords: Record<Decision, string> = {
-  buy: "Buy",
-  buy_with_care: "Buy with care",
-  dont_buy: "Don’t buy",
-};
-
-export const decisionColors: Record<Decision, string> = {
-  buy: "var(--moss)",
-  buy_with_care: "var(--amber)",
-  dont_buy: "var(--rust)",
+export const labelFlags: Record<Label, Flag> = {
+  SOLID: "green",
+  CAUTION: "yellow",
+  HOLLOW: "red",
 };
 
 export const labelColorWords: Record<Label, string> = {
@@ -89,6 +69,18 @@ export const flagGroupWords: Record<Flag, string> = {
   green: "Green flags",
   yellow: "Yellow flags",
   red: "Red flags",
+};
+
+export const flagNames: Record<Flag, string> = {
+  green: "Green",
+  yellow: "Yellow",
+  red: "Red",
+};
+
+export const flagTones: Record<Flag, Tone> = {
+  green: "good",
+  yellow: "unsure",
+  red: "bad",
 };
 
 export const flagColors: Record<Flag, string> = {
@@ -115,6 +107,19 @@ export const pinColors: Record<PinState, string> = {
   unverified: "var(--amber)",
 };
 
+export const pinTones: Record<PinState, Tone> = {
+  looking: "pending",
+  confirmed: "good",
+  flag: "bad",
+  unverified: "unsure",
+};
+
+export const boxSourceWords: Record<BoxSource, string> = {
+  vision: "Vision model",
+  claude: "Claude",
+  page: "Page layout",
+};
+
 export const pinWords: Record<PinState, string> = {
   looking: "Checking",
   confirmed: "Confirmed",
@@ -134,6 +139,7 @@ export const checkGroupWords: Record<string, string> = {
   facts: "Records",
   probe: "Product",
   stack: "Technology",
+  comply: "Compliance",
   verify: "Verification",
 };
 

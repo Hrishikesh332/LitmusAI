@@ -1,5 +1,5 @@
-import { flagOf, pinColors, pinWords } from "@/lib/labels";
-import type { AxisName, Finding, Flag, Importance, Reason, Signal, Source, Tier } from "@/lib/types";
+import { flagOf, pinTones, pinWords, type Tone } from "@/lib/labels";
+import type { Finding, Flag, Importance, Reason, Signal, Source } from "@/lib/types";
 
 export interface EvidenceView {
   src: string;
@@ -13,12 +13,10 @@ export interface EvidenceItem {
   direction: 1 | -1;
   flag: Flag | null;
   importance: Importance | null;
-  axis: AxisName | null;
-  tier: Tier | null;
   title: string;
   observation: string;
   note: string;
-  state: { word: string; color: string } | null;
+  state: { word: string; tone: Tone } | null;
   quote: Source | null;
   sources: Source[];
   views: EvidenceView[];
@@ -79,8 +77,6 @@ function reasonItem(reason: Reason, finding: Finding | undefined, index: number)
     direction: reason.direction,
     flag: flagOf(reason),
     importance: reason.importance ?? "medium",
-    axis: reason.axis,
-    tier: reason.tier,
     title: reason.text,
     observation: finding?.observation ?? "",
     note: "",
@@ -110,12 +106,10 @@ function findingItem(
     direction: finding.state === "confirmed" ? 1 : -1,
     flag: null,
     importance: null,
-    axis: related[0]?.axis ?? null,
-    tier: related[0]?.tier ?? null,
     title: finding.label,
     observation: finding.observation,
     note,
-    state: { word: pinWords[finding.state], color: pinColors[finding.state] },
+    state: { word: pinWords[finding.state], tone: pinTones[finding.state] },
     quote: sources.find((source) => source.quote) ?? null,
     sources,
     views,

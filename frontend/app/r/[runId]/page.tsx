@@ -1,11 +1,11 @@
 "use client";
 
 import { MotionConfig } from "motion/react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { Suspense, useCallback, useState, type ReactNode } from "react";
 import BottomNav from "@/components/BottomNav";
 import CancelRun from "@/components/CancelRun";
-import { CheckFeed } from "@/components/Checks";
+import { CheckArchive, CheckFeed, complianceOf } from "@/components/Checks";
 import EvidenceViewer from "@/components/EvidenceViewer";
 import Pipeline from "@/components/Pipeline";
 import ResearchTrail from "@/components/ResearchTrail";
@@ -15,9 +15,10 @@ import StatusLine from "@/components/StatusLine";
 import UrlForm from "@/components/UrlForm";
 import VerdictHeader from "@/components/VerdictHeader";
 import Walkthrough from "@/components/Walkthrough";
-import { assetUrl } from "@/lib/api";
+import { ApiError, startRun } from "@/lib/api";
 import { hasBox, pinItems, walkthroughItems } from "@/lib/evidence";
 import { domainOf } from "@/lib/labels";
+import { rememberCheck } from "@/lib/recent";
 import { emptyRunState, useRun, type RunState } from "@/lib/useRun";
 
 export default function RunPage() {
@@ -50,13 +51,14 @@ function RunScreen({ runId }: { runId: string }) {
   const closeViewer = useCallback(() => setPinIndex(null), []);
   const done = run.verdict !== null;
   const stopped = !done && (run.status === "failed" || run.status === "cancelled");
+  const hasCompliance = complianceOf(run.checks).size > 0;
 
   return (
     <>
       {stopped ? (
         <RunStopped cancelled={run.status === "cancelled"} message={run.error} />
       ) : done ? (
-        <ResultLayout run={run} runId={runId} onSelectFinding={selectFinding} highlightedId={highlightedId} />
+        <ResultLayout run={run} onSelectFinding={selectFinding} highlightedId={highlightedId} />
       ) : (
         <LiveLayout run={run} runId={runId} onSelectFinding={selectFinding} highlightedId={highlightedId} />
       )}
@@ -70,13 +72,16 @@ function RunScreen({ runId }: { runId: string }) {
       <BottomNav
         runId={runId}
         reportReady={run.status === "done" && done}
-        crawler={!done && run.status === "running"}
+        crawler={done || run.status === "running"}
+        tour={done}
+        verdict={done ? run.verdict : null}
         sections={
           stopped
             ? []
             : done
               ? [
                   { id: "walkthrough", label: "Evidence" },
+                  ...(hasCompliance ? [{ id: "compliance", label: "Compliance" }] : []),
                   { id: "research", label: "Research" },
                 ]
               : [{ id: "research", label: "Research" }]
@@ -138,16 +143,27 @@ function LiveLayout({ run, runId, onSelectFinding, highlightedId }: LayoutProps 
   );
 }
 
-function ResultLayout({ run, runId, onSelectFinding, highlightedId }: LayoutProps & { runId: string }) {
+function ResultLayout({ run, onSelectFinding, highlightedId }: LayoutProps) {
   const verdict = run.verdict;
   if (!verdict) return null;
   const items = walkthroughItems(verdict.reasons, run.findings, run.signals);
   const problems = items.filter((item) => item.kind === "problem").length;
   const reasonsCount = items.length - problems;
+  const compliance = complianceOf(run.checks);
 
   return (
-    <main className="mx-auto w-full max-w-[1120px] px-4 pb-36 pt-8 sm:px-8 sm:pt-12">
-      <VerdictHeader verdict={verdict} url={run.url} runId={runId} createdAt={run.createdAt} />
+    <main className="relative isolate mx-auto w-full max-w-[1120px] px-4 pb-36 pt-10 sm:px-8 sm:pt-16">
+      <div
+        aria-hidden="true"
+        className="bg-grid mask-fade pointer-events-none absolute inset-x-[-50vw] top-0 -z-10 h-[760px]"
+      />
+      <VerdictHeader
+        verdict={verdict}
+        url={run.url}
+        createdAt={run.createdAt}
+        signals={run.signals}
+        actions={run.status === "done" ? <CheckAgain url={run.url} /> : null}
+      />
       {items.length > 0 ? (
         <Section
           id="walkthrough"
@@ -160,51 +176,47 @@ function ResultLayout({ run, runId, onSelectFinding, highlightedId }: LayoutProp
           <Walkthrough items={items} highlights={verdict.highlights ?? []} />
         </Section>
       ) : null}
-      {run.screenshot || run.evidenceImage ? (
+      {compliance.size > 0 ? (
+        <Section
+          id="compliance"
+          label="Compliance"
+          title="Security and compliance checks"
+          intro="Direct checks of the website and its records, plus every security or compliance claim on the site checked against independent sources."
+        >
+          <CheckArchive checks={compliance} />
+        </Section>
+      ) : null}
+      {run.screenshot ? (
         <Section
           id="full-page"
           label="Full page"
           title="Full page, marked up"
           intro="Every box is something the agent pinned and checked. Select one to see it up close."
         >
-          {run.screenshot ? (
-            <Specimen
-              mode="page"
-              url={run.url}
-              title={run.title}
-              screenshot={run.screenshot}
-              mobileScreenshot={run.mobileScreenshot}
-              pageWidth={run.pageWidth}
-              pageHeight={run.pageHeight}
-              findings={run.findings}
-              highlightedId={highlightedId}
-              onSelectFinding={onSelectFinding}
-            />
-          ) : null}
-          {run.evidenceImage ? (
-            <a
-              href={assetUrl(run.evidenceImage)}
-              target="_blank"
-              rel="noreferrer"
-              className="text-link mt-4 inline-block text-sm font-medium text-accent"
-            >
-              Open the annotated image
-            </a>
-          ) : null}
+          <Specimen
+            mode="page"
+            url={run.url}
+            title={run.title}
+            screenshot={run.screenshot}
+            mobileScreenshot={run.mobileScreenshot}
+            pageWidth={run.pageWidth}
+            pageHeight={run.pageHeight}
+            findings={run.findings}
+            highlightedId={highlightedId}
+            onSelectFinding={onSelectFinding}
+          />
         </Section>
       ) : null}
       <section id="research" className="mt-20 scroll-mt-8">
         <ResearchTrail steps={run.steps} checks={run.checks} seconds={run.ledger?.seconds ?? null} />
-        {run.ledger ? (
-          <p className="mt-4 flex flex-wrap gap-x-5 gap-y-1 font-mono text-[11px] tabular-nums text-muted">
-            <span>{Math.round(run.ledger.tavily_credits)} search credits</span>
-            <span>{Math.round(run.ledger.vendor_requests)} requests to the vendor</span>
-            <span>{Math.round(run.ledger.model_calls)} model calls</span>
-          </p>
-        ) : null}
       </section>
-      <section className="mt-20 border-t-2 border-ink pt-8" aria-labelledby="next-check">
-        <h2 id="next-check" className="text-2xl font-semibold tracking-[-0.02em]">
+      <section className="relative isolate mt-24 pb-4 pt-16" aria-labelledby="next-check">
+        <div
+          aria-hidden="true"
+          className="bg-grid pointer-events-none absolute inset-x-[-50vw] inset-y-0 -z-10 [mask-image:radial-gradient(50%_50%_at_50%_50%,#000_25%,transparent_100%)]"
+        />
+        <p className="label text-accent">Next vendor</p>
+        <h2 id="next-check" className="mt-3 text-2xl font-semibold tracking-[-0.02em] sm:text-3xl">
           Check another vendor
         </h2>
         <div className="mt-6 max-w-[640px]">
@@ -212,6 +224,44 @@ function ResultLayout({ run, runId, onSelectFinding, highlightedId }: LayoutProp
         </div>
       </section>
     </main>
+  );
+}
+
+function CheckAgain({ url }: { url: string }) {
+  const router = useRouter();
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function checkAgain() {
+    if (starting) return;
+    setStarting(true);
+    setError(null);
+    try {
+      const runId = await startRun(url, true);
+      rememberCheck({ runId, url, at: Date.now() });
+      router.push(`/r/${encodeURIComponent(runId)}`);
+    } catch (failure) {
+      setError(failure instanceof ApiError ? failure.message : "The agent isn’t answering. Try again.");
+    }
+    setStarting(false);
+  }
+
+  return (
+    <span className="flex items-center gap-3">
+      {error ? (
+        <span role="alert" className="text-[13px] text-rust">
+          {error}
+        </span>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => void checkAgain()}
+        disabled={starting}
+        className="inline-flex h-8 cursor-pointer items-center rounded-md border border-line/20 bg-card px-3 text-[13px] font-medium text-ink transition-colors duration-200 hover:border-accent hover:text-accent disabled:cursor-default disabled:opacity-60"
+      >
+        {starting ? "Starting" : "Check again"}
+      </button>
+    </span>
   );
 }
 

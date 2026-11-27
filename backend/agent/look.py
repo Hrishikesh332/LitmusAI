@@ -6,7 +6,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageStat
 from pydantic import BaseModel, Field
 
 from agent.context import Context
-from models import Element, Finding, FindingKind, Page
+from agent.wording import plain
+from models import BoxSource, Element, Finding, FindingKind, Page
 from services.claude import image_block, prompt, text_block
 
 TOP_HEIGHT = 2400
@@ -16,7 +17,8 @@ CROP_MARGIN = 16
 ELEMENT_BUDGET = 450
 REFINE_LIMIT = 6
 BLANK_STDDEV = 4.0
-MUST_BE_VISIBLE = {"logo", "badge", "stat", "testimonial"}
+UNBOXED = {"logo", "badge"}
+MUST_BE_VISIBLE = {"stat", "testimonial"}
 EVIDENCE_WIDTH = 900
 FOCUS_WIDTH = 1000
 FOCUS_MIN_WIDTH = 900
@@ -125,17 +127,24 @@ def jpeg(image: Image.Image) -> bytes:
     return buffer.getvalue()
 
 
-def refine(ctx: Context, screenshot: Image.Image, box: list[float], label: str) -> list[float]:
+def zoomed(screenshot: Image.Image, box: list[float], pad: float) -> tuple[Image.Image, int, int, float] | None:
     x, y, w, h = box
-    pad = max(80.0, 0.3 * max(w, h))
     left, top = max(0, int(x - pad)), max(0, int(y - pad))
     right, bottom = min(screenshot.width, int(x + w + pad)), min(screenshot.height, int(y + h + pad))
     if right - left < 8 or bottom - top < 8:
-        return box
+        return None
     zoom = screenshot.crop((left, top, right, bottom))
     scale = min(3.0, max(1.0, 900 / max(zoom.width, zoom.height)))
     if scale > 1:
         zoom = zoom.resize((int(zoom.width * scale), int(zoom.height * scale)))
+    return zoom, left, top, scale
+
+
+def refine(ctx: Context, screenshot: Image.Image, box: list[float], label: str) -> list[float]:
+    view = zoomed(screenshot, box, max(80.0, 0.3 * max(box[2], box[3])))
+    if not view:
+        return box
+    zoom, left, top, scale = view
     located = ctx.claude.structured(
         "ground",
         Located,
@@ -230,7 +239,7 @@ def safe_refine(ctx: Context, screenshot: Image.Image, box: list[float], label: 
 
 
 def look_at(ctx: Context, page: Page) -> LookResult:
-    ctx.status("Looking at the homepage like a buyer would")
+    ctx.status("Looking over the homepage")
     screenshot = Image.open(ctx.handle.assets / page.screenshot).convert("RGB")
     spans = regions(page)
     content = []
@@ -265,10 +274,10 @@ def look_at(ctx: Context, page: Page) -> LookResult:
     output = ctx.claude.structured("look", LookOutput, prompt("look"), content)
     lookup = {element.id: element for element in page.elements}
     seen_findings = output.findings[:24]
-    boxes = [to_page_box(seen, spans, lookup) for seen in seen_findings]
-    loose = [
-        index for index, seen in enumerate(seen_findings) if boxes[index] and not (seen.element_id and seen.element_id in lookup)
-    ][:REFINE_LIMIT]
+    boxes = [None if seen.kind in UNBOXED else to_page_box(seen, spans, lookup) for seen in seen_findings]
+    exact = [bool(seen.element_id and seen.element_id in lookup) for seen in seen_findings]
+    sources: list[BoxSource] = ["page" if pinned else "claude" for pinned in exact]
+    loose = [index for index in range(len(seen_findings)) if boxes[index] and not exact[index]][:REFINE_LIMIT]
     if loose:
         ctx.status(f"Zooming in on {len(loose)} spots to tighten the boxes")
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -279,7 +288,7 @@ def look_at(ctx: Context, page: Page) -> LookResult:
             boxes[index] = box
     findings: list[Finding] = []
     concerns: dict[str, bool] = {}
-    for seen, box in zip(seen_findings, boxes, strict=True):
+    for seen, box, source in zip(seen_findings, boxes, sources, strict=True):
         finding_id = ctx.next_id("F")
         crop = save_crop(ctx, screenshot, box, f"crop-{finding_id}.png", seen.kind in MUST_BE_VISIBLE)
         finding = Finding(
@@ -290,10 +299,11 @@ def look_at(ctx: Context, page: Page) -> LookResult:
             bbox_2d=normalized(box, page) if crop else [0, 0, 0, 0],
             element_id=seen.element_id if seen.element_id in lookup else None,
             crop=crop,
+            box_by=source if crop else None,
         )
         findings.append(finding)
         concerns[finding_id] = seen.concern
         ctx.handle.emit("pin", finding)
-    ctx.handle.run.first_impression = output.first_impression
+    ctx.handle.run.first_impression = plain(output.first_impression)
     ctx.handle.run.findings = findings
     return LookResult(first_impression=output.first_impression, findings=findings, concerns=concerns)

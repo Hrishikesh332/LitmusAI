@@ -1,13 +1,14 @@
 import contextlib
+import json
 import re
 from functools import cache as memoize
 from pathlib import Path
 from urllib.parse import urlparse
 
 from playwright.sync_api import Browser as Chromium
+from playwright.sync_api import BrowserContext, Route, sync_playwright
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page as BrowserPage
-from playwright.sync_api import Route, sync_playwright
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from cache import cache
@@ -27,6 +28,11 @@ REJECT_BUTTONS = re.compile(
     r"^(reject all|reject|decline|deny|refuse|only necessary|necessary only|only essential|"
     r"accept only essential|use necessary cookies only|alle ablehnen|ablehnen|nur notwendige|"
     r"nur essenzielle|tout refuser|refuser)",
+    re.IGNORECASE,
+)
+
+CONTINUE_WITHOUT = re.compile(
+    r"^\s*(continue without (agreeing|accepting)|weiter ohne (zustimmung|einwilligung)|continuer sans accepter)",
     re.IGNORECASE,
 )
 
@@ -84,16 +90,29 @@ def settle(page: BrowserPage, patient: bool = False) -> None:
         page.wait_for_load_state("networkidle", timeout=25000 if patient else 12000)
 
 
-def dismiss_cookies(page: BrowserPage) -> None:
-    for role in ("button", "link"):
+def dismiss_cookies(page: BrowserPage) -> str:
+    for target in (
+        page.get_by_role("button", name=REJECT_BUTTONS).first,
+        page.get_by_role("link", name=REJECT_BUTTONS).first,
+        page.get_by_text(CONTINUE_WITHOUT).first,
+    ):
         try:
-            target = page.get_by_role(role, name=REJECT_BUTTONS).first
             if target.is_visible(timeout=1200):
+                label = (target.inner_text(timeout=1000) or "").strip()[:60]
                 target.click(timeout=2000)
                 page.wait_for_timeout(500)
-                return
+                return label or "reject"
         except PlaywrightError:
             continue
+    return ""
+
+
+def before_consent(context: BrowserContext, hosts: set[str]) -> dict[str, str]:
+    try:
+        cookies = sorted({f"{cookie['name']}@{cookie['domain'].lstrip('.')}" for cookie in context.cookies()})
+    except PlaywrightError:
+        cookies = []
+    return {"pre_consent_cookies": json.dumps(cookies[:120]), "pre_consent_hosts": json.dumps(sorted(hosts)[:200])}
 
 
 def serve_from_archive(page: BrowserPage, url: str) -> None:
@@ -141,6 +160,8 @@ class Browser:
             try:
                 context = chromium.new_context(viewport={"width": 1440, "height": 900}, user_agent=BROWSER_AGENT, locale="en-US")
                 page = context.new_page()
+                hosts: set[str] = set()
+                page.on("request", lambda request: hosts.add(urlparse(request.url).netloc))
                 serve_from_archive(page, url)
                 self.site.count_visit()
                 response = page.goto(url, wait_until="domcontentloaded", timeout=40000)
@@ -148,7 +169,10 @@ class Browser:
                 status = response.status if response else 0
                 if status in (401, 403, 429, 503) or BOT_WALL.search(page.title() or ""):
                     raise BotWallError(f"The site blocked automated access (HTTP {status}).")
-                dismiss_cookies(page)
+                consent = {} if "web.archive.org" in url else before_consent(context, hosts)
+                choice = dismiss_cookies(page)
+                if choice and consent:
+                    consent["consent_choice"] = choice
                 page.evaluate(script("scroll"), settings.page_height_cap)
                 page.evaluate(script("unfix"))
                 page.wait_for_timeout(300)
@@ -176,7 +200,7 @@ class Browser:
             mobile_screenshot="mobile.png" if mobile else "",
             elements=[Element.model_validate(item) for item in data["elements"] if item["box"][1] < height],
             links=data["links"],
-            meta={**data["meta"], **({} if data.get("styled", True) else {"unstyled": "1"})},
+            meta={**data["meta"], **consent, **({} if data.get("styled", True) else {"unstyled": "1"})},
             platform_hints=[name for name, pattern in PLATFORM_MARKERS.items() if re.search(pattern, html, re.IGNORECASE)],
             hidden_texts=[HiddenText.model_validate(item) for item in data["hidden"]],
             footer_text=data["footer"],
@@ -202,27 +226,25 @@ class Browser:
         except PlaywrightError:
             return None
 
-    def shoot(self, url: str, quote: str, target: Path, vendor_owned: bool) -> bool:
+    def shoot(self, url: str, quote: str, vendor_owned: bool) -> tuple[bytes, list[float] | None]:
         key = {"url": url, "quote": quote}
-        cached = cache.get_bytes("shot", key, ".jpg")
+        cached = cache.get_bytes("view", key, ".jpg")
         if cached is not None:
-            if cached:
-                target.write_bytes(cached)
-            return bool(cached)
+            return cached, (cache.get("view", key) or {}).get("rect")
         host = urlparse(url).netloc.lower().removeprefix("www.")
         if url.lower().split("?")[0].endswith((".pdf", ".json", ".xml")) or host.endswith(WALLED_HOSTS):
-            return False
+            return b"", None
         if vendor_owned:
             if not self.site.may_visit(url):
-                return False
+                return b"", None
             self.site.count_visit()
-        shot = self.screenshot_quote(url, quote)
-        cache.put_bytes("shot", key, ".jpg", shot)
+        shot, rect = self.screenshot_quote(url, quote)
         if shot:
-            target.write_bytes(shot)
-        return bool(shot)
+            cache.put("view", key, {"rect": rect})
+            cache.put_bytes("view", key, ".jpg", shot)
+        return shot, rect
 
-    def screenshot_quote(self, url: str, quote: str) -> bytes:
+    def screenshot_quote(self, url: str, quote: str) -> tuple[bytes, list[float] | None]:
         try:
             with sync_playwright() as playwright:
                 chromium = playwright.chromium.launch(headless=True)
@@ -232,14 +254,16 @@ class Browser:
                     settle(page, patient="web.archive.org" in url)
                     status = response.status if response else 0
                     if status >= 400 or BOT_WALL.search(page.title() or ""):
-                        return b""
+                        return b"", None
                     dismiss_cookies(page)
+                    rect = None
                     for snippet in quote_snippets(quote):
-                        if page.evaluate(script("quote"), snippet):
+                        rect = page.evaluate(script("quote"), snippet)
+                        if rect:
                             break
                     page.wait_for_timeout(300)
-                    return page.screenshot(type="jpeg", quality=82)
+                    return page.screenshot(type="jpeg", quality=82), rect
                 finally:
                     chromium.close()
         except PlaywrightError:
-            return b""
+            return b"", None

@@ -37,11 +37,26 @@ export default function Specimen({
   const plateRef = useRef<HTMLDivElement>(null);
   const [loadedSource, setLoadedSource] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [inView, setInView] = useState(false);
   const reduceMotion = useReducedMotion();
   const crawling = useCrawlerEnabled();
   const source = screenshot ? assetUrl(screenshot) : null;
   const loaded = source !== null && loadedSource === source;
   const live = mode === "live";
+  const touring = loaded && crawling && (live || inView);
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (live || inView || !frame) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) setInView(true);
+      },
+      { threshold: 0.35 },
+    );
+    observer.observe(frame);
+    return () => observer.disconnect();
+  }, [live, inView]);
   const placed = Array.from(findings.values()).flatMap((finding) => {
     const box = pinBoxOf(finding);
     return box ? [{ finding, box }] : [];
@@ -67,7 +82,7 @@ export default function Specimen({
       <div className="frame relative">
         <div
           ref={frameRef}
-          className={`relative overflow-x-hidden ${
+          className={`relative overflow-x-hidden [overflow-anchor:none] ${
             live
               ? "max-h-[56svh] overflow-y-auto overscroll-contain [scrollbar-color:rgb(10_10_12/0.2)_transparent] [scrollbar-width:thin] lg:max-h-[calc(100vh-112px)]"
               : expanded
@@ -99,7 +114,9 @@ export default function Specimen({
                     />
                   ))
                 : null}
-              {loaded && live && crawling ? <Crawler pins={placed} plateRef={plateRef} frameRef={frameRef} /> : null}
+              {touring ? (
+                <Crawler pins={placed} plateRef={plateRef} frameRef={frameRef} focusId={highlightedId} />
+              ) : null}
             </div>
           ) : (
             <EmptyPlate url={url} />
@@ -108,18 +125,30 @@ export default function Specimen({
         {!live && source ? (
           <div className="flex items-center justify-between gap-4 border-t border-line/10 px-4 py-2.5">
             <span className="label text-muted">{expanded ? "Whole page" : "Top of the page"}</span>
-            <button
-              type="button"
-              onClick={() => setExpanded((current) => !current)}
-              aria-expanded={expanded}
-              className="text-link cursor-pointer text-sm font-medium text-accent"
-            >
-              {expanded ? "Show less" : "Show the whole page"}
-            </button>
+            <span className="flex items-center gap-5">
+              {mobileScreenshot ? (
+                <a
+                  href={assetUrl(mobileScreenshot)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-link text-sm font-medium text-muted hover:text-ink"
+                >
+                  Mobile view
+                </a>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => setExpanded((current) => !current)}
+                aria-expanded={expanded}
+                className="text-link cursor-pointer text-sm font-medium text-accent"
+              >
+                {expanded ? "Show less" : "Show the whole page"}
+              </button>
+            </span>
           </div>
         ) : null}
       </div>
-      {source ? (
+      {live && source ? (
         <figcaption className="mt-3 flex items-start justify-between gap-4">
           <span className="min-w-0">
             <span className="label block text-muted">Captured page</span>

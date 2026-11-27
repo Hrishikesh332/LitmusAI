@@ -6,13 +6,22 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
-for blank in [name for name in ("CLAUDE_CODE_OAUTH_TOKEN", "TAVILY_API_KEY") if os.environ.get(name) == ""]:
+for blank in [
+    name
+    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "TAVILY_API_KEY", "NEBIUS_API_KEY", "NEBIUS_BASE_URL", "NEBIUS_VISION_MODEL")
+    if os.environ.get(name) == ""
+]:
     del os.environ[blank]
 
 
 @dataclass(frozen=True)
 class Settings:
     tavily_api_key: str = os.getenv("TAVILY_API_KEY", "")
+    nebius_api_key: str = os.getenv("NEBIUS_API_KEY", "")
+    nebius_base_url: str = os.getenv("NEBIUS_BASE_URL", "https://api.tokenfactory.nebius.com/v1")
+    nebius_vision_model: str = os.getenv("NEBIUS_VISION_MODEL", "nvidia/Nemotron-3.5-Super-VL")
+    nebius_concurrency: int = 6
+    nebius_timeout: int = 30
     frontend_origin: str = os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")
     app_name: str = "Vetted"
     model: str = os.getenv("MODEL", "claude-opus-5-5")
@@ -41,6 +50,7 @@ class Settings:
             "investigate": "medium",
             "argue": "medium",
             "judge": "high",
+            "revote": "high",
             "audit": "medium",
         }
     )

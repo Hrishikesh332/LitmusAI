@@ -9,10 +9,10 @@ Tier = Literal["T0", "T1", "T2", "T3"]
 Status = Literal["confirmed", "contradicted", "unverified", "observed"]
 Label = Literal["SOLID", "CAUTION", "HOLLOW"]
 PinState = Literal["looking", "confirmed", "flag", "unverified"]
+BoxSource = Literal["vision", "claude", "page"]
 SourceKind = Literal["page", "record", "archive", "search", "probe"]
 RunStatus = Literal["running", "done", "failed", "cancelled"]
 Importance = Literal["high", "medium", "low"]
-Decision = Literal["buy", "buy_with_care", "dont_buy"]
 Flag = Literal["green", "yellow", "red"]
 RiskKind = Literal["breach", "security", "legal", "insolvency", "layoffs", "acquisition", "end_of_life", "other"]
 StepState = Literal["waiting", "running", "done", "failed"]
@@ -120,6 +120,7 @@ class Finding(BaseModel):
     crop: str | None = None
     focus: str | None = None
     state: PinState = "looking"
+    box_by: BoxSource | None = None
 
 
 class Claim(BaseModel):
@@ -155,6 +156,7 @@ class Signal(BaseModel):
     claim_id: str | None = None
     risk: RiskKind | None = None
     lens: Lens | None = None
+    coverage: bool = False
 
 
 class AxisScore(BaseModel):
@@ -211,7 +213,7 @@ class Score(BaseModel):
     real: int
     alive: int
     trust: int
-    decision: Decision
+    decision: Flag
     caps: list[str] = Field(default_factory=list)
     lines: list[ScoreLine] = Field(default_factory=list)
     lenses: dict[str, int] = Field(default_factory=dict)
@@ -236,6 +238,7 @@ class Verdict(BaseModel):
     reasons: list[Reason] = Field(default_factory=list)
     prosecution: str = ""
     defense: str = ""
+    votes: list[Label] = Field(default_factory=list)
     provisional: bool = False
     fact_checked: bool = False
     corrections: list[str] = Field(default_factory=list)

@@ -30,7 +30,8 @@ from agent.verify import SKIPPED
 from config import settings
 from models import Flag, Reason, Run
 from report import build_report, report_name
-from runs import RunHandle, RunRegistry, new_handle
+from runs import RunHandle, RunRegistry, is_final, new_handle
+from services.preview import link_preview
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -190,10 +191,6 @@ def write_outputs(out_file: Path, runs: list[tuple[str, Run]]) -> None:
     write_sheet(out_file.with_suffix(".xlsx"), [sheet_row(identifier, run) for identifier, run in runs])
 
 
-def is_final(run: Run) -> bool:
-    return run.verdict is not None and not run.verdict.provisional
-
-
 def finished_runs(out_file: Path) -> dict[tuple[str, str], Run]:
     if not out_file.exists():
         return {}
@@ -310,11 +307,12 @@ def create_app() -> Flask:
 
     @app.post("/api/runs")
     def start_run() -> tuple[Response, int]:
-        url = normalize_url((request.get_json(silent=True) or {}).get("url", ""))
+        body = request.get_json(silent=True) or {}
+        url = normalize_url(body.get("url", ""))
         if not url:
             return jsonify(error="Please enter a website address, like vendor.com."), 400
-        handle = registry.start(url, run_pipeline)
-        return jsonify(run_id=handle.run.id), 202
+        run_id, reused = registry.start(url, run_pipeline, fresh=body.get("fresh") is True)
+        return jsonify(run_id=run_id, reused=reused), 200 if reused else 202
 
     @app.get("/api/runs/<run_id>")
     def get_run(run_id: str) -> Response:
@@ -348,6 +346,15 @@ def create_app() -> Flask:
             as_attachment=True,
             download_name=report_name(handle.run),
         )
+
+    @app.get("/api/preview")
+    def get_preview() -> Response | tuple[Response, int]:
+        preview = link_preview(request.args.get("url", "").strip())
+        if preview is None:
+            return jsonify(error="That link can’t be previewed."), 400
+        response = jsonify(preview)
+        response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
 
     @app.get("/api/runs/<run_id>/assets/<name>")
     def get_asset(run_id: str, name: str) -> Response:

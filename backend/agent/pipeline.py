@@ -6,15 +6,17 @@ from typing import Any, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 from agent.audit import fact_check
+from agent.comply import comply
 from agent.context import Context
 from agent.evidence import needs_rejudge, prove, shoot_sources
 from agent.facts import gather
-from agent.judge import judge, provisional
+from agent.judge import agreement, judge, provisional
 from agent.look import LookResult, annotate, look_at, with_focus
 from agent.probe import probe
 from agent.read import ReadResult, read_site
 from agent.stack import StackResult, inspect
 from agent.verify import verify
+from agent.wording import plain, plain_verdict
 from models import Finding, Ledger, Page, Signal, Verdict
 from runs import Cancelled, RunHandle
 from services.browser import BotWallError
@@ -29,10 +31,11 @@ MAX_JUDGEMENTS = 2
 STEPS = [
     ("capture", "See the site"),
     ("read", "Read the pages"),
-    ("look", "Look like a buyer"),
+    ("look", "Look at the page"),
     ("facts", "Check the records"),
     ("probe", "Test the product"),
     ("stack", "Inspect the technology"),
+    ("comply", "Check security and compliance"),
     ("verify", "Verify every claim"),
     ("judge", "Weigh both sides"),
     ("prove", "Prove every reason"),
@@ -49,6 +52,7 @@ class State(TypedDict, total=False):
     fact_signals: list[Signal]
     probe_signals: list[Signal]
     stack: StackResult
+    comply_signals: list[Signal]
     check_signals: list[Signal]
     draft: Verdict
     verdict: Verdict
@@ -63,6 +67,7 @@ def all_signals(state: State) -> list[Signal]:
         state.get("fact_signals", [])
         + state.get("probe_signals", [])
         + (stack.signals if stack else [])
+        + state.get("comply_signals", [])
         + state.get("check_signals", [])
     )
 
@@ -197,6 +202,16 @@ def build_graph(ctx: Context) -> Any:
             logger.exception("Technology step failed for %s", ctx.url)
             return {"stack": StackResult()}
 
+    def comply_node(state: State) -> State:
+        reading = state["reading"]
+        try:
+            return {"comply_signals": comply(ctx, state["page"], reading.sections, reading.profile.language)}
+        except Cancelled:
+            raise
+        except Exception:
+            logger.exception("Compliance step failed for %s", ctx.url)
+            return {"comply_signals": []}
+
     def verify_node(state: State) -> State:
         page, reading, seeing = state["page"], state["reading"], state["seeing"]
         element_text = {element.id: element.text or element.alt or "" for element in page.elements}
@@ -224,15 +239,16 @@ def build_graph(ctx: Context) -> Any:
     def prove_node(state: State) -> State:
         proven, failed = prove(ctx, state["draft"], all_signals(state))
         proven = attach_visuals(proven, all_signals(state), ctx.handle.run.findings)
-        if ctx.budget.left("prove") > 30:
-            proven = shoot_sources(ctx, proven)
         return {"verdict": proven, "failed": failed, "excluded": state.get("excluded", []) + failed}
 
     def audit_node(state: State) -> State:
         verdict = state["verdict"]
-        if verdict.provisional:
-            return {"verdict": verdict}
-        return {"verdict": fact_check(ctx, verdict, all_signals(state))}
+        if not verdict.provisional:
+            verdict = fact_check(ctx, verdict, all_signals(state))
+        verdict = plain_verdict(verdict)
+        if ctx.budget.left("prove") > 30:
+            verdict = shoot_sources(ctx, verdict)
+        return {"verdict": verdict}
 
     def route(state: State) -> str:
         again = state["attempts"] < MAX_JUDGEMENTS and not state["draft"].provisional and ctx.budget.left("judge") > 90
@@ -253,8 +269,15 @@ def build_graph(ctx: Context) -> Any:
         "facts": (facts_node, lambda u: f"{len(u['fact_signals'])} records"),
         "probe": (probe_node, lambda u: f"{len(u['probe_signals'])} product signals"),
         "stack": (stack_node, lambda u: f"{len(u['stack'].signals)} technology signals"),
+        "comply": (
+            comply_node,
+            lambda u: f"{sum(1 for c in ctx.handle.run.checks if c.step == 'comply')} checks, {len(u['comply_signals'])} gaps",
+        ),
         "verify": (verify_node, verified),
-        "judge": (judge_node, lambda u: f"{u['draft'].label.title()} at {u['draft'].confidence:.0%}"),
+        "judge": (
+            judge_node,
+            lambda u: f"{u['draft'].label.title()} at {u['draft'].confidence:.0%}{agreement(u['draft'])}",
+        ),
         "prove": (prove_node, lambda u: f"{len(u['verdict'].reasons)} reasons proven"),
         "audit": (
             audit_node,
@@ -270,8 +293,9 @@ def build_graph(ctx: Context) -> Any:
     graph.add_edge("read", "facts")
     graph.add_edge("read", "probe")
     graph.add_edge("read", "stack")
+    graph.add_edge("read", "comply")
     graph.add_edge(["read", "look"], "verify")
-    graph.add_edge(["facts", "probe", "stack", "verify"], "judge")
+    graph.add_edge(["facts", "probe", "stack", "comply", "verify"], "judge")
     graph.add_edge("judge", "prove")
     graph.add_conditional_edges("prove", route, ["judge", "audit"])
     graph.add_edge("audit", END)
@@ -293,7 +317,7 @@ def run_pipeline(handle: RunHandle) -> None:
         final = build_graph(ctx).invoke({}, {"recursion_limit": 30})
         if not handle.conclude("done"):
             return
-        handle.run.signals = all_signals(final)
+        handle.run.signals = [signal.model_copy(update={"statement": plain(signal.statement)}) for signal in all_signals(final)]
         handle.run.verdict = final["verdict"]
         handle.emit("verdict", final["verdict"])
     except Cancelled:

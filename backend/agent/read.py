@@ -41,7 +41,7 @@ class ExtractedClaim(BaseModel):
     source_url: str
     concern: bool = Field(
         default=False,
-        description="True when the statement itself should worry a buyer, for example an announced end of life or outdated platform",
+        description="True when the statement itself is a cause for concern, for example an announced end of life or outdated platform",
     )
     ending: bool = Field(
         default=False,

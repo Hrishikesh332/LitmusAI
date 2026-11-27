@@ -8,7 +8,7 @@ from markupsafe import Markup, escape
 from playwright.sync_api import sync_playwright
 
 from config import settings
-from models import Finding, Highlight, Reason, Run
+from models import Check, Finding, Highlight, Reason, Run
 
 TIERS = [
     ("T0", "The vendor's own site", "Near zero as a positive; strong as a negative when contradicted or when it shows neglect"),
@@ -20,13 +20,26 @@ TIERS = [
 STEP_NOTES = {
     "capture": "Full-page desktop and mobile screenshots, every visible element with its position, hidden text aimed at AI.",
     "read": "Mapped the site and read the key pages; listed every specific claim the vendor makes about itself.",
-    "look": "Looked at the page the way a buyer would and pinned logos, badges, stats, testimonials and red flags.",
+    "look": "Looked over the page and pinned logos, badges, stats, testimonials and red flags.",
     "facts": "Domain registration, archive history, certificate logs, breach and vulnerability databases, app stores.",
     "probe": "Tested whether a real product sits behind the site: login, API, status page, SDKs, documentation.",
+    "stack": "Fingerprinted the site's software and checked it against end-of-life records and security headers.",
+    "comply": "Checked the TLS certificate, mixed content, SPF, legal and privacy pages, and tracking before cookie consent.",
     "verify": "Searched independent sources for every claim and pin, then dug deeper on the open questions.",
     "judge": "A prosecutor and a defender argued from the evidence; a judge weighed both sides.",
     "prove": "Every reason was checked against its source text, archived, and screenshotted with the quote boxed.",
 }
+
+
+CHECK_ORDER = {"flagged": 0, "contradicted": 0, "unverified": 1}
+
+
+def compliance_checks(run: Run) -> list[Check]:
+    chosen = [check for check in run.checks if check.step == "comply" or (check.lens == "security" and check.step != "verify")]
+    chosen += [
+        check for check in run.checks if check.step == "verify" and check.lens == "security" and check.state != "searching"
+    ]
+    return sorted(chosen, key=lambda check: CHECK_ORDER.get(check.state, 2))
 
 
 def asset_uri(run: Run, path: str | None) -> str | None:
@@ -114,6 +127,7 @@ def build_report(run: Run) -> bytes:
         evidence=asset_uri(run, run.evidence_image),
         steps=[(step, STEP_NOTES.get(step.id, "")) for step in run.steps],
         checks=run.checks,
+        compliance=compliance_checks(run),
         tiers=TIERS,
         sources=sources[:120],
         domain=domain,
