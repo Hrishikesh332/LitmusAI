@@ -1,6 +1,6 @@
 "use client";
 
-import { AnimatePresence, motion, useMotionValue, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useMotionValue, useReducedMotion, type MotionValue } from "motion/react";
 import {
   useCallback,
   useEffect,
@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
+  type ReactNode,
   type TouchEvent,
 } from "react";
 import EvidenceImage from "@/components/EvidenceImage";
@@ -115,34 +116,65 @@ export default function Walkthrough({ items, highlights }: { items: EvidenceItem
         onTouchEnd={handleTouchEnd}
         className="rounded-sm focus-visible:outline-offset-8"
       >
-        <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="grid grid-cols-[1fr_auto] items-center gap-x-6 gap-y-3 sm:grid-cols-[auto_minmax(0,1fr)_auto]">
           <p
-            className="font-mono text-sm tabular-nums"
+            className="col-start-1 row-start-1 font-mono text-sm tabular-nums"
             aria-live={running ? "off" : "polite"}
             data-testid="walkthrough-counter"
           >
-            {twoDigits(position + 1)} / {twoDigits(count)}
+            <span className="font-medium text-ink">{twoDigits(position + 1)}</span>
+            <span className="text-muted/70"> / {twoDigits(count)}</span>
           </p>
-          <div className="flex items-center gap-1">
-            <ControlButton onClick={() => go(-1)} disabled={count < 2}>
-              Previous
-            </ControlButton>
-            <ControlButton
-              onClick={() => setMode(playing ? "paused" : "playing")}
-              pressed={playing}
-              disabled={count < 2}
-            >
-              {playing ? "Pause" : "Play"}
-            </ControlButton>
-            <ControlButton onClick={() => go(1)} disabled={count < 2}>
-              Next
-            </ControlButton>
-          </div>
+          {count > 1 ? (
+            <>
+              <div className="col-start-2 row-start-1 flex items-center gap-2 sm:col-start-3">
+                <button
+                  type="button"
+                  onClick={() => setMode(playing ? "paused" : "playing")}
+                  aria-pressed={playing}
+                  className="grid size-9 cursor-pointer place-items-center rounded-full text-muted transition-colors duration-200 hover:bg-ink/[0.05] hover:text-ink"
+                >
+                  <motion.span
+                    key={playing ? "pause" : "play"}
+                    initial={reduceMotion ? false : { opacity: 0, scale: 0.6 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={{ duration: 0.2, ease: "easeOut" }}
+                    className="grid place-items-center"
+                  >
+                    {playing ? <PauseIcon /> : <PlayIcon />}
+                  </motion.span>
+                  <span className="sr-only">{playing ? "Pause" : "Play"}</span>
+                </button>
+                <div className="flex items-center rounded-full border border-line/10 bg-card p-0.5 shadow-soft">
+                  <StepButton label="Previous" onClick={() => go(-1)}>
+                    <path d="M9.75 3.75 5.5 8l4.25 4.25" />
+                  </StepButton>
+                  <span aria-hidden="true" className="h-4 w-px bg-line/10" />
+                  <StepButton label="Next" onClick={() => go(1)}>
+                    <path d="M6.25 3.75 10.5 8l-4.25 4.25" />
+                  </StepButton>
+                </div>
+              </div>
+              <ol
+                aria-label="Jump to a card"
+                className="col-span-2 row-start-2 flex items-center gap-1 sm:col-span-1 sm:col-start-2 sm:row-start-1"
+              >
+                {items.map((item, itemIndex) => (
+                  <Segment
+                    key={item.key}
+                    item={item}
+                    index={itemIndex}
+                    count={count}
+                    position={position}
+                    progress={progress}
+                    onJump={() => jump(itemIndex)}
+                  />
+                ))}
+              </ol>
+            </>
+          ) : null}
         </div>
-        <div aria-hidden="true" className="relative mt-3 h-px overflow-hidden bg-line/15">
-          <motion.div className="absolute inset-0 origin-left bg-ink" style={{ scaleX: progress }} />
-        </div>
-        <div className="relative mt-8 overflow-hidden">
+        <div className="relative mt-10 overflow-hidden">
           <AnimatePresence mode="wait" initial={false} custom={direction}>
             <motion.div
               key={current.key}
@@ -151,10 +183,10 @@ export default function Walkthrough({ items, highlights }: { items: EvidenceItem
               aria-roledescription="slide"
               aria-label={`${position + 1} of ${count}`}
               data-testid="walkthrough-card"
-              initial={reduceMotion ? false : { opacity: 0, x: 56 * direction }}
+              initial={reduceMotion ? false : { opacity: 0, x: 32 * direction }}
               animate={{ opacity: 1, x: 0 }}
-              exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: -56 * direction }}
-              transition={{ duration: reduceMotion ? 0 : 0.45, ease: [0.22, 1, 0.36, 1] }}
+              exit={reduceMotion ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: -32 * direction }}
+              transition={{ duration: reduceMotion ? 0 : 0.4, ease: [0.22, 1, 0.36, 1] }}
               className="grid gap-8 lg:min-h-[480px] lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:gap-14"
             >
               <EvidenceImage key={current.key} item={current} size="card" onOpen={() => setViewerIndex(position)} />
@@ -162,29 +194,6 @@ export default function Walkthrough({ items, highlights }: { items: EvidenceItem
             </motion.div>
           </AnimatePresence>
         </div>
-        {count > 1 ? (
-          <ol className="mt-8 flex flex-wrap gap-x-1 gap-y-1 border-t border-line/10 pt-3" aria-label="Jump to a card">
-            {items.map((item, itemIndex) => (
-              <li key={item.key}>
-                <button
-                  type="button"
-                  onClick={() => jump(itemIndex)}
-                  aria-current={itemIndex === position ? "step" : undefined}
-                  aria-label={`Card ${itemIndex + 1}: ${item.title}`}
-                  className={`h-8 min-w-9 cursor-pointer rounded-md px-2 font-mono text-xs tabular-nums transition-colors duration-200 ${
-                    itemIndex === position
-                      ? "bg-ink text-bg"
-                      : item.direction === -1
-                        ? "text-rust hover:bg-ink/[0.05]"
-                        : "text-muted hover:bg-ink/[0.05]"
-                  }`}
-                >
-                  {twoDigits(itemIndex + 1)}
-                </button>
-              </li>
-            ))}
-          </ol>
-        ) : null}
       </section>
       <EvidenceViewer
         items={items}
@@ -200,27 +209,111 @@ export default function Walkthrough({ items, highlights }: { items: EvidenceItem
   );
 }
 
-function ControlButton({
-  onClick,
-  disabled = false,
-  pressed,
-  children,
+function Segment({
+  item,
+  index,
+  count,
+  position,
+  progress,
+  onJump,
 }: {
-  onClick: () => void;
-  disabled?: boolean;
-  pressed?: boolean;
-  children: string;
+  item: EvidenceItem;
+  index: number;
+  count: number;
+  position: number;
+  progress: MotionValue<number>;
+  onJump: () => void;
 }) {
+  const [peek, setPeek] = useState(false);
+  const against = item.direction === -1;
+  const current = index === position;
+  const fill = against ? "bg-rust" : "bg-ink";
+  const track = against
+    ? current
+      ? "bg-rust/40"
+      : "bg-rust/25 group-hover:bg-rust/45"
+    : current
+      ? "bg-ink/30"
+      : "bg-ink/[0.12] group-hover:bg-ink/30";
+
+  return (
+    <li className="relative min-w-0 flex-1">
+      <button
+        type="button"
+        onClick={onJump}
+        onMouseEnter={() => setPeek(true)}
+        onMouseLeave={() => setPeek(false)}
+        onFocus={(event) => setPeek(event.currentTarget.matches(":focus-visible"))}
+        onBlur={() => setPeek(false)}
+        aria-current={current ? "step" : undefined}
+        aria-label={`Card ${index + 1}: ${item.title}`}
+        className="group flex h-7 w-full cursor-pointer items-center rounded-full focus-visible:outline-offset-1"
+      >
+        <span
+          className={`relative h-1 w-full overflow-hidden rounded-full transition-colors duration-300 ${track}`}
+        >
+          {index < position ? <span className={`absolute inset-0 ${fill}`} /> : null}
+          {current ? (
+            <motion.span className={`absolute inset-0 origin-left ${fill}`} style={{ scaleX: progress }} />
+          ) : null}
+        </span>
+      </button>
+      {peek ? (
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute bottom-full z-20 mb-1.5 w-max max-w-[min(18rem,80vw)] animate-rise rounded-lg bg-ink px-3 py-2 shadow-float ${
+            index < count / 2 ? "left-0" : "right-0"
+          }`}
+        >
+          <span className="flex items-center gap-1.5 font-mono text-[11px] tabular-nums text-bg/60">
+            <span className={`size-1.5 rounded-full ${against ? "bg-rust" : "bg-bg/70"}`} />
+            {twoDigits(index + 1)}
+          </span>
+          <span className="mt-1 line-clamp-2 block text-[13px] leading-snug text-bg">{item.title}</span>
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+function StepButton({ label, onClick, children }: { label: string; onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      disabled={disabled}
-      aria-pressed={pressed}
-      className="h-9 min-w-16 cursor-pointer rounded-md border border-line/15 px-3 text-sm font-medium transition-colors duration-200 hover:border-ink disabled:cursor-default disabled:opacity-40"
+      className="grid size-8 cursor-pointer place-items-center rounded-full text-ink transition-[background-color,transform] duration-200 hover:bg-ink/[0.06] active:scale-90"
     >
-      {children}
+      <svg
+        viewBox="0 0 16 16"
+        aria-hidden="true"
+        className="size-4"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {children}
+      </svg>
+      <span className="sr-only">{label}</span>
     </button>
+  );
+}
+
+function PauseIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4" fill="currentColor">
+      <rect x="4" y="3" width="2.75" height="10" rx="1" />
+      <rect x="9.25" y="3" width="2.75" height="10" rx="1" />
+    </svg>
+  );
+}
+
+function PlayIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" className="size-4" fill="currentColor">
+      <path d="M5.25 3.4v9.2a.9.9 0 0 0 1.37.77l7.1-4.6a.9.9 0 0 0 0-1.54l-7.1-4.6a.9.9 0 0 0-1.37.77z" />
+    </svg>
   );
 }
 

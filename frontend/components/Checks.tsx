@@ -2,9 +2,10 @@
 
 import { AnimatePresence, motion } from "motion/react";
 import { useState } from "react";
-import SourceChip, { SourceMark } from "@/components/SourceChip";
+import SourceChip, { SourceCard } from "@/components/SourceChip";
 import { ScanBar } from "@/components/StatusLine";
-import { axisNames, checkGroupWords, checkTones, checkWords, toneColors, type Tone } from "@/lib/labels";
+import Tag from "@/components/Tag";
+import { checkGroupWords, checkTones, checkWords, toneColors, type Tone } from "@/lib/labels";
 import type { Check } from "@/lib/types";
 
 type Filter = "all" | "good" | "bad" | "unsure";
@@ -30,6 +31,16 @@ export function tallyOf(checks: Iterable<Check>) {
   };
 }
 
+const complianceOrder: Record<Tone, number> = { bad: 0, unsure: 1, good: 2, neutral: 3, pending: 4 };
+
+export function complianceOf(checks: ReadonlyMap<string, Check>): Map<string, Check> {
+  const chosen = Array.from(checks.values()).filter(
+    (check) => check.step === "comply" || (check.lens === "security" && checkTones[check.state] !== "pending"),
+  );
+  chosen.sort((a, b) => complianceOrder[checkTones[a.state]] - complianceOrder[checkTones[b.state]]);
+  return new Map(chosen.map((check) => [check.id, check]));
+}
+
 export function CheckFeed({ checks }: { checks: ReadonlyMap<string, Check> }) {
   const [showAll, setShowAll] = useState(false);
   const newestFirst = Array.from(checks.values()).reverse();
@@ -46,7 +57,7 @@ export function CheckFeed({ checks }: { checks: ReadonlyMap<string, Check> }) {
       </div>
       {newestFirst.length === 0 ? (
         <p className="mt-4 border-t border-line/10 pt-4 text-sm text-muted">
-          The questions a careful buyer would ask appear here as the agent asks them.
+          The questions the agent asks about the vendor appear here as it asks them.
         </p>
       ) : (
         <ul className="mt-4 border-b border-line/10">
@@ -195,7 +206,7 @@ function ArchivedCheck({ check, open, onToggle }: { check: Check; open: boolean;
             <span className="mt-1 block text-[13px] leading-relaxed text-muted">{check.outcome}</span>
           ) : null}
         </span>
-        <span className="label pt-5 text-muted transition-colors duration-200 group-hover:text-ink">
+        <span className="label pt-8 text-muted transition-colors duration-200 group-hover:text-ink">
           {open ? "Less" : "More"}
         </span>
       </button>
@@ -225,24 +236,10 @@ function ArchivedCheck({ check, open, onToggle }: { check: Check; open: boolean;
               {check.sources.length > 0 ? (
                 <>
                   <p className="label text-muted">Read</p>
-                  <ul className="space-y-1.5">
+                  <ul className="grid gap-2">
                     {check.sources.map((source) => (
                       <li key={source.url}>
-                        <a
-                          href={source.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="group/link flex min-w-0 items-baseline gap-3 text-[13px] text-ink/80 transition-colors duration-200 hover:text-accent"
-                        >
-                          <span className="shrink-0 text-xs text-muted group-hover/link:text-accent">
-                            <SourceMark url={source.url} favicon={source.favicon} />
-                          </span>
-                          {source.title ? (
-                            <span data-verbatim className="truncate">
-                              {source.title}
-                            </span>
-                          ) : null}
-                        </a>
+                        <SourceCard source={source} />
                       </li>
                     ))}
                   </ul>
@@ -262,15 +259,11 @@ function ArchivedCheck({ check, open, onToggle }: { check: Check; open: boolean;
 function CheckHeader({ check }: { check: Check }) {
   const tone = checkTones[check.state];
   return (
-    <span className="flex items-baseline justify-between gap-3">
-      <span className="label truncate text-muted">
-        {checkGroupWords[check.step] ?? "Research"}
-        {check.axis ? <span className="ml-3 text-muted/70">{axisNames[check.axis]}</span> : null}
-      </span>
-      <span className="label inline-flex shrink-0 items-center gap-1.5" style={{ color: toneColors[tone] }}>
-        <ToneGlyph tone={tone} />
+    <span className="flex items-center justify-between gap-3">
+      <span className="label truncate text-muted">{checkGroupWords[check.step] ?? "Research"}</span>
+      <Tag tone={tone} icon={<ToneGlyph tone={tone} />}>
         {checkWords[check.state]}
-      </span>
+      </Tag>
     </span>
   );
 }

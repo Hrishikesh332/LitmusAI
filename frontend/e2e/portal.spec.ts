@@ -34,7 +34,7 @@ test.describe("start screen", () => {
   });
 
   test("renders the headline, a focused input and the bottom nav", async ({ page }) => {
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Is this vendor real?");
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Does this vendor check out?");
     await expect(page.locator("#vendor-url")).toBeFocused();
     const nav = page.getByRole("navigation", { name: "Vetted" });
     await expect(nav.getByRole("link", { name: "Vetted" })).toBeVisible();
@@ -84,13 +84,13 @@ test.describe("finished run", () => {
 
   test.beforeEach(async ({ page }) => {
     await page.goto(`/r/${runId}`);
-    await expect(page.locator("#decision-word")).toBeVisible();
+    await expect(page.locator("#overall-word")).toBeVisible();
   });
 
-  test("shows the decision, the score sheet, before you buy and the walkthrough", async ({ page }) => {
-    await expect(page.locator("#decision-word")).toHaveText(/^(Buy|Buy with care|Don’t buy)$/);
-    await expect(page.getByText("Inspection report")).toBeVisible();
-    await expect(page.getByText("Before you buy", { exact: true })).toBeVisible();
+  test("shows the overall colour, the score sheet, next checks and the walkthrough", async ({ page }) => {
+    await expect(page.locator("#overall-word")).toHaveText(/^(Green|Yellow|Red)$/);
+    await expect(page.getByText("Diligence report")).toBeVisible();
+    await expect(page.getByText("What to check next", { exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "The evidence, point by point" })).toBeVisible();
     const total = await page.getByRole("list", { name: "Jump to a card" }).getByRole("button").count();
     expect(total).toBeGreaterThan(0);
@@ -209,7 +209,7 @@ test.describe("finished run", () => {
   test("has no horizontal scroll at 375px", async ({ page }) => {
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(`/r/${runId}`);
-    await expect(page.locator("#decision-word")).toBeVisible();
+    await expect(page.locator("#overall-word")).toBeVisible();
     await expectNoHorizontalScroll(page);
   });
 });

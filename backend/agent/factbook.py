@@ -33,6 +33,12 @@ def years_since(moment: datetime) -> float:
 
 
 QUESTIONS: list[tuple[str, str, Lens]] = [
+    ("TLS certificate", "Is the TLS certificate valid and current?", "security"),
+    ("Privacy policy", "Is there a privacy policy?", "security"),
+    ("Legal notice", "Does the site name who is legally responsible?", "security"),
+    ("Cookie consent", "Does it ask before tracking visitors?", "security"),
+    ("Mixed content", "Does every resource load over HTTPS?", "security"),
+    ("SPF record", "Does it publish an SPF record for its email?", "security"),
     ("RDAP", "When was the domain registered?", "business"),
     ("Site availability", "Is the live site still up?", "product"),
     ("Wayback", "How long has the site been online?", "business"),
@@ -106,6 +112,7 @@ class FactBook:
             sources=[Source(url=url, title=title, quote=quote, kind=kind)],
             risk=risk,
             lens=lens,
+            coverage=state == "clear",
         )
         self.signals.append(signal)
         self.ctx.handle.emit("signal", signal)

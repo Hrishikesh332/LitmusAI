@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{{ app_name }} vendor report: {{ verdict.company }}</title>
+<title>{{ app_name }} diligence report: {{ verdict.company }}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
@@ -20,7 +20,7 @@
   section { margin: 0 0 18pt; }
   .head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 1pt solid var(--rule); padding-bottom: 8pt; margin-bottom: 14pt; }
   .stamp { display: inline-block; border: 2pt solid currentColor; border-radius: 4pt; padding: 4pt 10pt; font-family: "IBM Plex Mono", Menlo, monospace; font-size: 15pt; font-weight: 500; letter-spacing: 0.06em; text-transform: uppercase; }
-  .stamp.buy { color: var(--good); } .stamp.buy_with_care { color: var(--warning); } .stamp.dont_buy { color: var(--danger); }
+  .stamp.green { color: var(--good); } .stamp.yellow { color: var(--warning); } .stamp.red { color: var(--danger); }
   .verdict { display: grid; grid-template-columns: 1fr 150pt; gap: 16pt; align-items: start; }
   .summary { font-size: 12pt; line-height: 1.45; margin-top: 8pt; }
   .score { text-align: right; }
@@ -60,7 +60,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="label">{{ app_name }} vendor report</div>
+      <div class="label">{{ app_name }} due-diligence and compliance report</div>
       <h1>{{ verdict.product or verdict.company }}</h1>
       {% if verdict.vendor and verdict.vendor != verdict.product %}<div class="small">by {{ verdict.vendor }}</div>{% endif %}
       <div class="mono small">{{ run.url }}</div>
@@ -74,18 +74,19 @@
 
   <section class="verdict">
     <div>
-      <div class="label">Decision</div>
-      {% set final = {'SOLID': 'buy', 'CAUTION': 'buy_with_care', 'HOLLOW': 'dont_buy'}[verdict.label] %}
-      <div class="stamp {{ final }}">{{ {'buy': 'Buy', 'buy_with_care': 'Buy with care', 'dont_buy': "Don't buy"}[final] }}</div>
+      <div class="label">Overall</div>
+      {% set final = {'SOLID': 'green', 'CAUTION': 'yellow', 'HOLLOW': 'red'}[verdict.label] %}
+      <div class="stamp {{ final }}">{{ final | title }}</div>
       <p class="summary">{{ mark(verdict.summary) }}</p>
       {% if verdict.reasoning %}<p>{{ mark(verdict.reasoning) }}</p>{% endif %}
-      <p class="small">Stackgini label: <span class="mono flag-{{ {'SOLID': 'green', 'CAUTION': 'yellow', 'HOLLOW': 'red'}[verdict.label] }}">{{ {'SOLID': 'Green', 'CAUTION': 'Yellow', 'HOLLOW': 'Red'}[verdict.label] }}</span>. Confidence <span class="mono">{{ (verdict.confidence * 100) | round | int }}%</span>.</p>
+      {% set agreeing = verdict.votes | select('equalto', verdict.label) | list | length %}
+      <p class="small">Confidence <span class="mono">{{ (verdict.confidence * 100) | round | int }}%</span>.{% if verdict.votes | length > 1 %} A close call, so {{ verdict.votes | length }} judges weighed the same evidence{% if agreeing %} and {{ agreeing }} agreed{% else %} and split{% endif %}.{% endif %}</p>
     </div>
     <div class="score">
       {% if verdict.score %}
       <div class="label">Rubric score</div>
       <div class="big">{{ verdict.score.overall }}<span class="small"> / 100</span></div>
-      {% if verdict.score.decision != final %}<p class="small">The rubric alone suggests {{ {'buy': 'Buy', 'buy_with_care': 'Buy with care', 'dont_buy': "Don't buy"}[verdict.score.decision] }}; the judge's reasons explain the difference.</p>{% endif %}
+      {% if verdict.score.decision != final %}<p class="small">The rubric alone suggests {{ verdict.score.decision | title }}; the judge's reasons explain the difference.</p>{% endif %}
       {% endif %}
     </div>
   </section>
@@ -111,7 +112,7 @@
     <h2>Scorecard</h2>
     <table>
       <tr><th>Question</th><th>Score</th><th>What the evidence says</th></tr>
-      {% for name, axis, key in [('Is it real?', verdict.real, 'real'), ('Is it alive?', verdict.alive, 'alive'), ('Can you trust it with data and money?', verdict.trust, 'trust')] %}
+      {% for name, axis, key in [('Is it real?', verdict.real, 'real'), ('Is it alive?', verdict.alive, 'alive'), ('Is it secure and compliant?', verdict.trust, 'trust')] %}
       <tr>
         <td style="width:30%">{{ name }}</td>
         <td class="num" style="width:14%">{% if verdict.score %}{{ verdict.score[key] }}{% else %}{{ (axis.score * 100) | round | int }}{% endif %}<div class="bar"><i style="width: {% if verdict.score %}{{ verdict.score[key] }}{% else %}{{ (axis.score * 100) | round | int }}{% endif %}%"></i></div></td>
@@ -125,9 +126,26 @@
     {% endif %}
   </section>
 
+  {% if compliance %}
+  <section>
+    <h2>Security and compliance checks</h2>
+    <p class="small">Direct technical checks of the vendor's website and records, and every security or compliance claim on the site checked against independent sources. Gaps first.</p>
+    <table class="checks">
+      <tr><th>Check and outcome</th><th>Result</th><th>Source</th></tr>
+      {% for check in compliance %}
+      <tr>
+        <td><strong>{{ check.title }}</strong><br><span class="small">{{ check.outcome }}</span></td>
+        <td class="mono state-{{ check.state }}">{{ {'confirmed': 'passed', 'clear': 'passed', 'flagged': 'gap', 'contradicted': 'contradicted', 'unverified': 'unverified', 'done': 'done'}.get(check.state, check.state) }}</td>
+        <td class="mono small">{% if check.sources %}{{ domain(check.sources[0].url) }}{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </table>
+  </section>
+  {% endif %}
+
   {% if verdict.next_steps %}
   <section>
-    <h2>Before you buy</h2>
+    <h2>What to check next</h2>
     <ol class="steps">{% for step in verdict.next_steps %}<li>{{ mark(step) }}</li>{% endfor %}</ol>
   </section>
   {% endif %}
@@ -219,12 +237,12 @@
 
   <section class="page-break">
     <h2>How to read this report</h2>
-    <p>{{ app_name }} looks at a vendor's website the way an experienced buyer would, then checks the facts behind it. Anything a vendor writes about itself is free to produce, so every signal is weighted by how hard it is to fake:</p>
+    <p>{{ app_name }} is a due-diligence and compliance check. It looks at a vendor's website the way an experienced reviewer would, fact-checks the claims behind it against independent sources, and tests the site itself for security and compliance gaps. Anything a vendor writes about itself is free to produce, so every signal is weighted by how hard it is to fake:</p>
     <table>
       <tr><th>Tier</th><th>Source</th><th>Weight</th></tr>
       {% for tier, source, weight in tiers %}<tr><td class="num">{{ tier }}</td><td>{{ source }}</td><td>{{ weight }}</td></tr>{% endfor %}
     </table>
-    <p style="margin-top:8pt"><strong>The rubric score.</strong> Each signal adds or removes points: the vendor's own site counts half, time-based signals once, third-party records one and a half times and independent people twice, multiplied by the signal's weight. Contradicted claims count one and a half times, unverified ones half. The total blends five lenses: product 25, security 25, reputation 20, technology 15 and business 15 percent. Deal-breakers cap the total. 70 and above suggests Buy, 45 to 69 Buy with care, under 45 Don't buy. A judge model makes the final call from the same evidence, after hearing a case for and a case against the vendor.</p>
+    <p style="margin-top:8pt"><strong>The rubric score.</strong> Each signal adds or removes points: the vendor's own site counts half, time-based signals once, third-party records one and a half times and independent people twice, multiplied by the signal's weight. Contradicted claims count one and a half times, unverified ones half. The total blends five lenses: product 25, security 25, reputation 20, technology 15 and business 15 percent. Deal-breakers cap the total. 70 and above suggests Green, 45 to 69 Yellow, under 45 Red. A judge model makes the final call from the same evidence, after hearing a case for and a case against the vendor.</p>
     <p><strong>Evidence rules.</strong> A reason is only kept if its source was fetched, the quoted text appears in that source, and the source is about the same company. Sources are archived on the Wayback Machine where possible.</p>
     <p><strong>Polite by design.</strong> The vendor's site is visited at most {{ run.ledger.vendor_requests }} times in this run, at no more than one request per second, respecting robots.txt.</p>
     <table style="margin-top:8pt">

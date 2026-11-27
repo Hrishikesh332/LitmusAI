@@ -3,16 +3,11 @@
 import { motion, type Variants } from "motion/react";
 import type { ReactNode } from "react";
 import Marked from "@/components/Marked";
-import { SourceMark } from "@/components/SourceChip";
+import { Citations, SourceCard } from "@/components/SourceChip";
+import Tag, { FlagTag } from "@/components/Tag";
 import type { EvidenceItem } from "@/lib/evidence";
-import { axisNames, cleanQuote, flagColors, flagWords, importanceWords, sourceKindWords, tierNames } from "@/lib/labels";
-import type { Highlight, Importance } from "@/lib/types";
-
-const importanceStyles: Record<Importance, string> = {
-  high: "border-ink bg-ink text-bg",
-  medium: "border-ink/40 text-ink",
-  low: "border-line/15 text-muted",
-};
+import { cleanQuote, flagWords, importanceWords } from "@/lib/labels";
+import type { Highlight } from "@/lib/types";
 
 const container: Variants = {
   hidden: {},
@@ -45,37 +40,15 @@ export default function EvidenceText({
         </Line>
       ) : null}
       <Line>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          {item.importance ? (
-            <span className={`label rounded-[3px] border px-1.5 py-0.5 ${importanceStyles[item.importance]}`}>
-              {importanceWords[item.importance]}
-            </span>
-          ) : null}
+        <div className="flex flex-wrap items-center gap-2">
           {item.state ? (
-            <span className="label" style={{ color: item.state.color }}>
-              {item.state.word}
-            </span>
+            <Tag tone={item.state.tone}>{item.state.word}</Tag>
           ) : item.flag ? (
-            <span className="label flex items-center gap-1.5" style={{ color: flagColors[item.flag] }}>
-              <span aria-hidden="true" className="size-2 rounded-full" style={{ background: flagColors[item.flag] }} />
-              {flagWords[item.flag]}
-            </span>
+            <FlagTag flag={item.flag}>{flagWords[item.flag]}</FlagTag>
           ) : (
-            <span className="label" style={{ color: item.direction === 1 ? "var(--moss)" : "var(--rust)" }}>
-              {item.direction === 1 ? "For" : "Against"}
-            </span>
+            <Tag tone={item.direction === 1 ? "good" : "bad"}>{item.direction === 1 ? "For" : "Against"}</Tag>
           )}
-          {item.axis ? (
-            <span className="flex items-center gap-3 font-mono text-[11px] uppercase tracking-[0.06em] text-muted">
-              {axisNames[item.axis]}
-              {item.tier ? (
-                <>
-                  <span aria-hidden="true" className="h-3 w-px bg-line/20" />
-                  {tierNames[item.tier]}
-                </>
-              ) : null}
-            </span>
-          ) : null}
+          {item.importance ? <Tag tone="neutral">{importanceWords[item.importance]} importance</Tag> : null}
         </div>
       </Line>
       <Line>
@@ -108,34 +81,24 @@ export default function EvidenceText({
       ) : null}
       {item.sources.length > 0 ? (
         <Line>
-          <ul className="mt-6 space-y-3 border-t border-line/10 pt-4">
-            {item.sources.slice(0, 3).map((source) => (
-              <li key={source.url} className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-                <span className="text-[13px] text-muted">
-                  <SourceMark url={source.url} favicon={source.favicon} />
-                </span>
-                <span className="label text-muted/80">{sourceKindWords[source.kind]}</span>
-                <a
-                  href={source.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-link text-sm font-medium text-accent"
-                >
-                  Open source
-                </a>
-                {source.archived_url ? (
-                  <a
-                    href={source.archived_url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="text-link text-sm font-medium text-accent"
-                  >
-                    Archived copy
-                  </a>
-                ) : null}
-              </li>
-            ))}
-          </ul>
+          <div className="mt-6 border-t border-line/10 pt-4">
+            <p className="label mb-3 text-muted">
+              {item.sources.length === 1 ? "Source" : `${item.sources.length} sources`}
+            </p>
+            <ul className="grid gap-2">
+              {item.sources.slice(0, 4).map((source) => (
+                <li key={source.url}>
+                  <SourceCard source={source} />
+                </li>
+              ))}
+            </ul>
+            {item.sources.length > 4 ? (
+              <p className="mt-2 flex flex-wrap items-center gap-x-1 text-xs text-muted">
+                And
+                <Citations sources={item.sources.slice(4)} limit={6} />
+              </p>
+            ) : null}
+          </div>
         </Line>
       ) : null}
     </motion.div>

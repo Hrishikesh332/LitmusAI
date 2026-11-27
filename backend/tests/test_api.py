@@ -2,6 +2,7 @@ import asyncio
 import shutil
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 
@@ -21,7 +22,7 @@ from models import (
     Step,
     Verdict,
 )
-from runs import Budget, Cancelled, RunRegistry, Tally, new_handle
+from runs import Budget, Cancelled, RunHandle, RunRegistry, Tally, new_handle
 from services import claude
 from tests.test_rules import signal
 
@@ -68,7 +69,7 @@ def client():
             real=axis,
             alive=axis,
             trust=axis,
-            summary="Real and independently confirmed; ask about the layoffs before signing.",
+            summary="Real and independently confirmed; ask about the layoffs before relying on it.",
             score=score(signals),
             next_steps=["Ask about the layoffs."],
             highlights=[Highlight(phrase="independently confirmed", tone="good")],
@@ -107,7 +108,7 @@ def test_finished_run_restores_everything(client):
     assert response.status_code == 200
     data = response.get_json()
     assert data["verdict"]["label"] == "SOLID"
-    assert data["verdict"]["score"]["decision"] in {"buy", "buy_with_care", "dont_buy"}
+    assert data["verdict"]["score"]["decision"] in {"green", "yellow", "red"}
     assert data["verdict"]["next_steps"] and data["verdict"]["highlights"]
     assert data["steps"] and data["checks"] and data["findings"]
     assert response.headers["Access-Control-Allow-Origin"] == settings.frontend_origin
@@ -185,3 +186,61 @@ def test_report_waits_for_finished_runs(client):
     run = Run.model_validate_json((folder / "run.json").read_text())
     (folder / "run.json").write_text(run.model_copy(update={"status": "running"}).model_dump_json())
     assert client.get(f"/api/runs/{FIXTURE_ID}/report.pdf").status_code == 409
+
+
+def test_same_address_reopens_the_saved_result(client, monkeypatch, tmp_path):
+    source = Run.model_validate_json((settings.runs_dir / FIXTURE_ID / "run.json").read_text())
+    monkeypatch.setattr("runs.settings", replace(settings, data_dir=tmp_path))
+    RunHandle(source).save()
+    release, started = threading.Event(), []
+
+    def execute(handle):
+        started.append(handle.run.id)
+        release.wait(5)
+
+    registry = RunRegistry()
+    try:
+        for same in ("https://vendor.com/", "http://www.vendor.com", "https://vendor.com/index.html"):
+            assert registry.start(same, execute) == (FIXTURE_ID, True)
+        assert not started
+        fresh_id, reused = registry.start("https://vendor.com/", execute, fresh=True)
+        assert not reused and fresh_id != FIXTURE_ID
+        assert registry.start("https://vendor.com/", execute, fresh=True) == (fresh_id, True)
+        assert registry.start("https://vendor.com/pricing", execute)[1] is False
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("change", [{"status": "failed"}, {"status": "cancelled"}, {"verdict": None}, {"provisional": True}])
+def test_unfinished_results_are_checked_again(client, monkeypatch, tmp_path, change):
+    source = Run.model_validate_json((settings.runs_dir / FIXTURE_ID / "run.json").read_text())
+    if "provisional" in change:
+        change = {"verdict": source.verdict.model_copy(update=change)}
+    monkeypatch.setattr("runs.settings", replace(settings, data_dir=tmp_path))
+    RunHandle(source.model_copy(update=change)).save()
+    run_id, reused = RunRegistry().start("https://vendor.com/", lambda handle: None)
+    assert not reused and run_id != FIXTURE_ID
+
+
+def test_preview_refuses_private_links(client):
+    for url in ("http://127.0.0.1:5001/api/runs", "http://localhost/", "file:///etc/passwd", ""):
+        assert client.get("/api/preview", query_string={"url": url}).status_code == 400
+
+
+def test_preview_reads_open_graph_tags(client, monkeypatch, tmp_path):
+    from services import preview
+
+    html = """<html><head><title> Fallback </title>
+    <meta name="twitter:image" content="/twitter.png">
+    <meta property="og:image" content="/og.png">
+    <meta property="og:title" content="Acme raises Series A">
+    <meta name="description" content="Plain description">
+    <link rel="icon" href="/favicon.ico"></head><body></body></html>"""
+    monkeypatch.setattr(preview, "is_public", lambda url: True)
+    monkeypatch.setattr(preview, "read_head", lambda url: ("https://news.example/story", html))
+    monkeypatch.setattr(preview, "cache", type(preview.cache)(tmp_path))
+    body = client.get("/api/preview", query_string={"url": "https://news.example/story"}).get_json()
+    assert body["image"] == "https://news.example/og.png"
+    assert body["title"] == "Acme raises Series A"
+    assert body["description"] == "Plain description"
+    assert body["icon"] == "https://news.example/favicon.ico"

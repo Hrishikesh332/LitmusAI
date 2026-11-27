@@ -63,6 +63,11 @@ def evidence(ctx: Context, verdict: Verdict, signals: list[Signal]) -> str:
         for check in ctx.handle.run.checks
         if check.step == "verify" and check.state in ("unverified", "clear")
     ]
+    blocks += [
+        f"checked directly, passed | {check.title} {check.outcome}"
+        for check in ctx.handle.run.checks
+        if check.step == "comply" and check.state == "confirmed"
+    ]
     for signal in sorted(signals, key=lambda item: item.id not in cited):
         block = f"{signal.id} | {signal.status} | {signal.statement}"
         for source in signal.sources[:1]:

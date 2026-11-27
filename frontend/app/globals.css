@@ -13,6 +13,12 @@
   --moss: #2f7a52;
   --rust: #bb271d;
   --amber: #96690c;
+  --moss-soft: #e7f3eb;
+  --moss-edge: #a9d4b8;
+  --amber-soft: #fbf1cc;
+  --amber-edge: #e6c868;
+  --rust-soft: #fbe9e6;
+  --rust-edge: #eeaea5;
   --looking: rgb(10 10 12 / 0.5);
 }
 
@@ -27,6 +33,12 @@
   --color-moss: var(--moss);
   --color-rust: var(--rust);
   --color-amber: var(--amber);
+  --color-moss-soft: var(--moss-soft);
+  --color-moss-edge: var(--moss-edge);
+  --color-amber-soft: var(--amber-soft);
+  --color-amber-edge: var(--amber-edge);
+  --color-rust-soft: var(--rust-soft);
+  --color-rust-edge: var(--rust-edge);
   --color-looking: var(--looking);
   --font-sans: var(--font-plex-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-plex-mono), ui-monospace, "SFMono-Regular", Menlo, monospace;

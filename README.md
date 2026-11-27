@@ -1,3 +1,3 @@
 # LitmusAI
 
-Give it a software vendor's website and it returns a verdict a buyer can act on: **Is it real? Is it alive? Can you trust it with your data and money?** Every reason in the verdict links to a source you can check.
+A due-diligence and compliance check for software vendors. Give it a vendor's website and it fact-checks the vendor's claims against independent sources, tests the site itself for security and compliance gaps (TLS, security headers, email authentication, privacy policy and legal notice, tracking before cookie consent, end-of-life software), and returns a Green, Yellow or Red verdict: **Is it real? Is it alive? Is it secure and compliant?** Every reason in the verdict links to a source you can check.

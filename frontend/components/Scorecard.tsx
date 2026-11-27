@@ -1,8 +1,9 @@
 "use client";
 
 import { motion } from "motion/react";
+import { Citations } from "@/components/SourceChip";
 import { axisNames } from "@/lib/labels";
-import type { AxisName, Verdict } from "@/lib/types";
+import type { AxisName, Signal, Verdict } from "@/lib/types";
 
 const axes: AxisName[] = ["real", "alive", "trust"];
 
@@ -13,7 +14,7 @@ const rubric: { source: string; factor: string }[] = [
   { source: "Independent people: customers, press, community", factor: "2x" },
 ];
 
-export default function Scorecard({ verdict }: { verdict: Verdict }) {
+export default function Scorecard({ verdict, signals }: { verdict: Verdict; signals: ReadonlyMap<string, Signal> }) {
   const score = verdict.score ?? null;
   const values: Record<AxisName, number> = {
     real: score ? score.real : percent(verdict.real.score),
@@ -97,7 +98,7 @@ export default function Scorecard({ verdict }: { verdict: Verdict }) {
             25%, Security 25%, Reputation 20%, Technology 15% and Business 15%. Deal-breakers, like a dead site or an
             insolvent company, cap the total.
           </p>
-          <p className="font-mono text-xs">70 and up: Buy. 45 to 69: Buy with care. Under 45: Don’t buy.</p>
+          <p className="font-mono text-xs">70 and up: Green. 45 to 69: Yellow. Under 45: Red.</p>
           {contributions.length > 0 ? (
             <div>
               <p className="label text-muted">Largest contributions to this score</p>
@@ -114,7 +115,10 @@ export default function Scorecard({ verdict }: { verdict: Verdict }) {
                       {signed(line.points)}
                     </span>
                     <span className="font-mono text-muted">{line.tier}</span>
-                    <span>{line.text}</span>
+                    <span>
+                      {line.text}
+                      <Citations sources={signals.get(line.signal_id)?.sources ?? []} limit={2} />
+                    </span>
                   </li>
                 ))}
               </ol>

@@ -16,7 +16,7 @@ const plexMono = IBM_Plex_Mono({
 
 export const metadata: Metadata = {
   title: "Vetted",
-  description: "A buyer’s second look at any software vendor.",
+  description: "Due diligence and compliance checks for any software vendor.",
   applicationName: "Vetted",
 };
 

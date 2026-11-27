@@ -4,14 +4,14 @@ export type Tier = "T0" | "T1" | "T2" | "T3";
 export type SignalStatus = "confirmed" | "contradicted" | "unverified" | "observed";
 export type Label = "SOLID" | "CAUTION" | "HOLLOW";
 export type PinState = "looking" | "confirmed" | "flag" | "unverified";
+export type BoxSource = "vision" | "claude" | "page";
 export type SourceKind = "page" | "record" | "archive" | "search" | "probe";
 export type RunStatus = "running" | "done" | "failed" | "cancelled";
 export type StepState = "waiting" | "running" | "done" | "failed";
 export type CheckState =
   "searching" | "reading" | "done" | "confirmed" | "contradicted" | "unverified" | "flagged" | "clear";
-export type CheckStep = "facts" | "probe" | "stack" | "verify";
+export type CheckStep = "facts" | "probe" | "stack" | "comply" | "verify";
 export type Importance = "high" | "medium" | "low";
-export type Decision = "buy" | "buy_with_care" | "dont_buy";
 export type HighlightTone = "danger" | "warning" | "good";
 export type Flag = "green" | "yellow" | "red";
 
@@ -25,6 +25,7 @@ export interface Finding {
   crop: string | null;
   focus: string | null;
   state: PinState;
+  box_by?: BoxSource | null;
 }
 
 export interface Source {
@@ -35,6 +36,15 @@ export interface Source {
   archived_url: string | null;
   kind: SourceKind;
   fetched_at: string;
+}
+
+export interface Preview {
+  url: string;
+  title: string;
+  description: string;
+  image: string | null;
+  site: string;
+  icon: string | null;
 }
 
 export interface Signal {
@@ -85,7 +95,7 @@ export interface Score {
   real: number;
   alive: number;
   trust: number;
-  decision: Decision;
+  decision: Flag;
   caps: string[];
   lines: ScoreLine[];
   lenses?: Partial<Record<Lens, number>>;
@@ -120,6 +130,7 @@ export interface Verdict {
   reasons: Reason[];
   prosecution: string;
   defense: string;
+  votes?: Label[];
   provisional?: boolean;
   fact_checked?: boolean;
   corrections?: string[];

@@ -1,15 +1,16 @@
 import math
 
-from models import AxisName, Decision, Label, Lens, RiskKind, Score, ScoreLine, Signal
+from models import AxisName, Flag, Label, Lens, RiskKind, Score, ScoreLine, Signal
 
 TIER_FACTOR = {"T0": (0.5, 1.0), "T1": (1.0, 1.0), "T2": (1.5, 1.5), "T3": (2.0, 2.0)}
 STATUS_FACTOR = {"confirmed": 1.0, "observed": 1.0, "contradicted": 1.5, "unverified": 0.5}
 AXIS_SCALE = 8.0
 LENS_SCALE = 6.0
-BUY_FROM = 70
-CARE_FROM = 45
-DECISION_OF_LABEL: dict[Label, Decision] = {"SOLID": "buy", "CAUTION": "buy_with_care", "HOLLOW": "dont_buy"}
-LABEL_OF_DECISION: dict[Decision, Label] = {decision: label for label, decision in DECISION_OF_LABEL.items()}
+GREEN_FROM = 70
+YELLOW_FROM = 45
+CLOSE_CALL = 5
+FLAG_OF_LABEL: dict[Label, Flag] = {"SOLID": "green", "CAUTION": "yellow", "HOLLOW": "red"}
+LABEL_OF_FLAG: dict[Flag, Label] = {flag: label for label, flag in FLAG_OF_LABEL.items()}
 LEVEL: dict[Label, int] = {"SOLID": 2, "CAUTION": 1, "HOLLOW": 0}
 SERIOUS_RISKS = {"breach", "legal", "insolvency"}
 LENSES: list[Lens] = ["product", "reputation", "security", "technology", "business"]
@@ -49,6 +50,8 @@ def lens_of(signal: Signal) -> Lens:
 
 
 def points(signal: Signal) -> float:
+    if signal.coverage:
+        return 0.0
     positive, negative = TIER_FACTOR[signal.tier]
     factor = positive if signal.direction > 0 else negative
     return round(signal.direction * factor * signal.weight * STATUS_FACTOR[signal.status], 2)
@@ -58,12 +61,16 @@ def axis_score(total: float, scale: float = AXIS_SCALE) -> int:
     return round(50 + 50 * math.tanh(total / scale))
 
 
-def decision_for(overall: int) -> Decision:
-    if overall >= BUY_FROM:
-        return "buy"
-    if overall >= CARE_FROM:
-        return "buy_with_care"
-    return "dont_buy"
+def decision_for(overall: int) -> Flag:
+    if overall >= GREEN_FROM:
+        return "green"
+    if overall >= YELLOW_FROM:
+        return "yellow"
+    return "red"
+
+
+def borderline(overall: int) -> bool:
+    return any(abs(overall - line) <= CLOSE_CALL for line in (GREEN_FROM, YELLOW_FROM))
 
 
 def announced_end(signals: list[Signal]) -> bool:
@@ -121,7 +128,7 @@ def score(signals: list[Signal]) -> Score:
 
 
 def reconcile(judged: Label, rubric: Score) -> Label:
-    suggested = LABEL_OF_DECISION[rubric.decision]
+    suggested = LABEL_OF_FLAG[rubric.decision]
     if abs(LEVEL[judged] - LEVEL[suggested]) == 2:
         return "CAUTION"
     return judged

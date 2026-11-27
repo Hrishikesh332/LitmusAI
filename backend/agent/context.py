@@ -13,6 +13,7 @@ from models import Check, Step, StepState
 from runs import Budget, RunHandle
 from services.browser import Browser
 from services.claude import ClaudeService
+from services.nebius import NebiusService
 from services.records import RecordsService
 from services.site import SiteClient
 from services.tavily import TavilyService
@@ -76,6 +77,7 @@ class Context:
     browser: Browser
     tavily: TavilyService
     claude: ClaudeService
+    nebius: NebiusService
     wayback: WaybackService
     records: RecordsService
     budget: Budget
@@ -96,6 +98,7 @@ class Context:
             browser=Browser(site),
             tavily=TavilyService(handle.tally, handle.checkpoint),
             claude=ClaudeService(handle.tally, budget, handle.cancelled),
+            nebius=NebiusService(handle.tally, budget, handle.cancelled),
             budget=budget,
             wayback=WaybackService(),
             records=RecordsService(),

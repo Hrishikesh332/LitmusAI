@@ -13,10 +13,10 @@ export default function Home() {
         <div className="relative">
           <p className="label animate-reveal text-accent">Vendor due diligence</p>
           <h1 className="mt-4 animate-reveal text-[2.5rem] font-semibold leading-[1.05] tracking-[-0.025em] [animation-delay:60ms] sm:text-[56px]">
-            Is this vendor real?
+            Does this vendor check out?
           </h1>
           <p className="mt-4 animate-reveal text-lg text-muted [animation-delay:120ms]">
-            A buyer’s second look at any software vendor.
+            Fact-checks a software vendor’s claims and tests its website for security and compliance gaps.
           </p>
           <div className="mt-10 animate-reveal [animation-delay:180ms]">
             <UrlForm showExamples autoFocus />

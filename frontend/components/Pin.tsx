@@ -1,7 +1,7 @@
 "use client";
 
 import { motion } from "motion/react";
-import { pinColors, pinWords } from "@/lib/labels";
+import { boxSourceWords, pinColors, pinWords } from "@/lib/labels";
 import type { Finding } from "@/lib/types";
 
 export interface PinBox {
@@ -74,6 +74,11 @@ export default function Pin({ finding, number, box, highlighted, receded, onSele
         <span className="mt-1.5 block text-sm font-medium leading-snug text-ink">{finding.label}</span>
         {finding.observation ? (
           <span className="mt-1 block text-[13px] leading-relaxed text-muted">{finding.observation}</span>
+        ) : null}
+        {finding.box_by ? (
+          <span className="mt-2 block font-mono text-[10px] text-muted">
+            Box: {boxSourceWords[finding.box_by]}, reason: Claude
+          </span>
         ) : null}
         <span className="mt-2 block text-xs text-accent">Open the evidence</span>
       </span>

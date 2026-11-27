@@ -40,10 +40,10 @@ def test_lens_falls_back_to_risk_kind_then_axis():
     assert lens_of(make_signal("S4", axis="alive")) == "product"
 
 
-def test_business_strength_alone_cannot_earn_a_buy():
+def test_business_strength_alone_cannot_earn_a_green():
     assert LENS_WEIGHT["business"] == min(LENS_WEIGHT.values())
     funded = [make_signal(f"B{index}", axis="trust", lens="business") for index in range(6)]
-    assert score(funded).decision == "buy_with_care"
+    assert score(funded).decision == "yellow"
     working = funded + [
         make_signal("P1", lens="product"),
         make_signal("P2", lens="product"),
@@ -52,7 +52,7 @@ def test_business_strength_alone_cannot_earn_a_buy():
         make_signal("T1", axis="alive", lens="technology"),
     ]
     rubric = score(working)
-    assert rubric.decision == "buy"
+    assert rubric.decision == "green"
     assert set(rubric.lenses) == set(LENS_WEIGHT)
 
 

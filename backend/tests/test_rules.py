@@ -2,11 +2,11 @@ from agent.context import quote_found, registrable_domain
 from agent.evidence import needs_rejudge
 from agent.factbook import question_for
 from agent.facts import age_weight, latest_date
-from agent.judge import guard, settled_flag
+from agent.judge import agreement, banded, guard, majority, settled_flag
 from agent.look import normalized, regions
 from agent.read import classify
 from agent.recipes import Task
-from agent.score import decision_for, points, reconcile, score
+from agent.score import borderline, decision_for, points, reconcile, score
 from agent.verify import check_state, same_record
 from app import case_id, normalize_url, read_rows, sheet_row, write_sheet
 from models import AxisScore, Highlight, Page, Reason, Run, Signal, Source, Verdict
@@ -107,15 +107,33 @@ def test_points_weigh_provenance():
 
 
 def test_decision_thresholds():
-    assert decision_for(70) == "buy"
-    assert decision_for(69) == "buy_with_care"
-    assert decision_for(45) == "buy_with_care"
-    assert decision_for(44) == "dont_buy"
+    assert decision_for(70) == "green"
+    assert decision_for(69) == "yellow"
+    assert decision_for(45) == "yellow"
+    assert decision_for(44) == "red"
 
 
-def test_strong_independent_evidence_scores_buy():
+def test_borderline_scores_sit_near_a_threshold():
+    assert [overall for overall in (30, 39, 40, 50, 51, 64, 65, 75, 76, 90) if borderline(overall)] == [40, 50, 65, 75]
+
+
+def test_majority_vote_falls_back_to_caution():
+    assert majority(["SOLID"]) == "SOLID"
+    assert majority(["SOLID", "CAUTION", "SOLID"]) == "SOLID"
+    assert majority(["HOLLOW", "HOLLOW", "CAUTION"]) == "HOLLOW"
+    assert majority(["SOLID", "CAUTION", "HOLLOW"]) == "CAUTION"
+    assert majority(["SOLID", "HOLLOW"]) == "CAUTION"
+
+
+def test_agreement_only_shows_after_a_revote():
+    single = verdict([])
+    assert agreement(single.model_copy(update={"votes": ["CAUTION"]})) == ""
+    assert agreement(single.model_copy(update={"votes": ["CAUTION", "SOLID", "CAUTION"]})) == ", 2 of 3 judges agreed"
+
+
+def test_strong_independent_evidence_scores_green():
     signals = [signal(f"S{n}", axis, 1, "T2", 3) for n, axis in enumerate(["real", "real", "alive", "alive", "trust", "trust"])]
-    assert score(signals).decision == "buy"
+    assert score(signals).decision == "green"
 
 
 def test_collapse_caps_score():
@@ -128,7 +146,7 @@ def test_collapse_caps_score():
     ]
     result = score(signals)
     assert result.overall <= 30
-    assert result.decision == "dont_buy"
+    assert result.decision == "red"
     assert any("discontinued" in cap for cap in result.caps)
 
 
@@ -150,7 +168,7 @@ def test_layoffs_are_not_a_deal_breaker_but_breaches_are():
 
 def test_reconcile_only_moves_two_level_disagreements():
     low = score([signal("S1", "alive", -1, "T3", 3), signal("S2", "alive", -1, "T3", 3), signal("S3", "real", -1, "T3", 3)])
-    assert low.decision == "dont_buy"
+    assert low.decision == "red"
     assert reconcile("SOLID", low) == "CAUTION"
     assert reconcile("CAUTION", low) == "CAUTION"
     assert reconcile("HOLLOW", low) == "HOLLOW"
@@ -166,6 +184,21 @@ def test_guardrails():
     assert guard("HOLLOW", [*positives, regulator]) == "HOLLOW"
     assert guard("HOLLOW", [*positives, signal("S9", "trust", -1, "T3", 3, risk="breach")]) == "CAUTION"
     assert guard("HOLLOW", [*positives, signal("S9", "trust", -1, "T3", 2, risk="legal")]) == "CAUTION"
+
+
+def test_nothing_found_never_earns_green():
+    clear = signal("S1", "trust", 1, "T2", 1, coverage=True)
+    assert points(clear) == 0.0
+    assert guard("SOLID", [clear]) == "CAUTION"
+    assert guard("SOLID", [clear, signal("S2", "real", 1, "T3", 2)]) == "SOLID"
+
+
+def test_lens_scores_sit_inside_their_flag_band():
+    assert banded(100, "yellow") == 69
+    assert banded(2, "yellow") == 45
+    assert banded(42, "green") == 70
+    assert banded(88, "red") == 44
+    assert banded(80, "green") == 80
 
 
 def test_flags_follow_direction():
@@ -242,9 +275,9 @@ def test_quote_snippets_strip_markdown():
 
 
 def test_report_marking_and_readable_quotes():
-    mark = marker([Highlight(phrase="don't buy", tone="danger"), Highlight(phrase="liquidation", tone="danger")])
-    html = str(mark("Don't buy: the company is in liquidation. <script>"))
-    assert '<span class="tag danger">Don&#39;t buy</span>' in html
+    mark = marker([Highlight(phrase="do not rely", tone="danger"), Highlight(phrase="liquidation", tone="danger")])
+    html = str(mark("Do not rely on it: the company is in liquidation. <script>"))
+    assert '<span class="tag danger">Do not rely</span>' in html
     assert '<span class="tag danger">liquidation</span>' in html
     assert "&lt;script&gt;" in html
     assert readable("22 Jan 2026 | **Order of court** to [wind up](https://x)") == "22 Jan 2026 Order of court to wind up"
@@ -256,3 +289,152 @@ def test_playable_archive_urls():
         == "https://web.archive.org/web/20250623015457if_/https://www.builder.ai/"
     )
     assert playable("https://example.com/") == "https://example.com/"
+
+
+def test_plain_rewrites_purchase_wording():
+    from agent.wording import plain
+
+    assert plain("A buyer in late 2026 would be buying a product with no updates.") == (
+        "A customer in late 2026 would be adopting a product with no updates."
+    )
+    assert plain("Buy it, but plan your own support.") == "Rely on it, but plan your own support."
+    assert plain("The case for buying is thin; buyers should ask.") == "The case for adopting is thin; customers should ask."
+    assert plain("It would stop procurement.") == "It would stop vendor onboarding."
+    assert plain("A private-equity buy-out in 2021 and a buyout later.") == "A private-equity buy-out in 2021 and a buyout later."
+
+
+def test_plain_verdict_keeps_highlights_that_still_match():
+    from agent.wording import plain_verdict
+
+    original = verdict(["S1"]).model_copy(
+        update={
+            "summary": "Real product, but a buyer gets one month of updates.",
+            "highlights": [
+                Highlight(phrase="a buyer gets one month", tone="warning"),
+                Highlight(phrase="Real product", tone="good"),
+            ],
+            "prosecution": "I would not tell a buyer to walk away.",
+        }
+    )
+    cleaned = plain_verdict(original)
+    assert cleaned.summary == "Real product, but a customer gets one month of updates."
+    assert [item.phrase for item in cleaned.highlights] == ["a customer gets one month", "Real product"]
+    assert "buyer" not in cleaned.prosecution
+
+
+def compliance_ctx(domain: str = "vendor.com"):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        domain=domain,
+        owned_by_vendor=lambda url: registrable_domain(url) == domain,
+    )
+
+
+def test_legal_links_ignore_third_party_policies():
+    from agent.comply import legal_links
+    from models import Element
+
+    page = Page(
+        url="https://vendor.com/",
+        final_url="https://vendor.com/",
+        links=[
+            "https://policies.google.com/privacy",
+            "https://vendor.com/legal/terms",
+            "https://app.iubenda.com/privacy-policy/42",
+        ],
+        elements=[
+            Element(id="e1", tag="a", text="Privacy", href="https://policies.google.com/privacy", box=[0, 0, 1, 1]),
+            Element(id="e2", tag="a", text="Privacy Policy", href="https://app.iubenda.com/privacy-policy/42", box=[0, 0, 1, 1]),
+        ],
+    )
+    found = legal_links(compliance_ctx(), page, {"security": ["https://vendor.com/trust"]})
+    assert found["privacy"] == "https://app.iubenda.com/privacy-policy/42"
+    assert found["terms"] == "https://vendor.com/legal/terms"
+    assert found["trust"] == "https://vendor.com/trust"
+    assert "legal" not in found
+
+
+def test_mixed_content_ignores_canonical_links():
+    from agent.comply import MIXED
+
+    html = '<link rel="canonical" href="http://vendor.com/"><img src="http://cdn.vendor.com/a.png"><script src="https://x.com/a.js"></script>'
+    assert MIXED.findall(html) == ["http://cdn.vendor.com/a.png"]
+
+
+def test_tracking_cookie_names():
+    from agent.comply import TRACKING_COOKIE
+
+    assert TRACKING_COOKIE.match("_ga")
+    assert TRACKING_COOKIE.match("_fbp")
+    assert TRACKING_COOKIE.match("hubspotutk")
+    assert not TRACKING_COOKIE.match("session_id")
+    assert not TRACKING_COOKIE.match("cookieconsent_status")
+
+
+def test_new_checks_get_their_own_questions():
+    assert question_for("TLS certificate") == "Is the TLS certificate valid and current?"
+    assert question_for("Certificate history") == "How long have its certificates been issued?"
+    assert question_for("Cookie consent") == "Does it ask before tracking visitors?"
+
+
+def test_legal_links_follow_the_domain_the_site_redirects_to():
+    from agent.comply import legal_links
+
+    page = Page(
+        url="https://www.oldname.de/",
+        final_url="https://www.newname.de/software/",
+        links=["https://datenschutz.newname.de/", "https://impressum.newname.de/", "https://agb.newname.de/"],
+    )
+    found = legal_links(compliance_ctx("oldname.de"), page, {})
+    assert found == {
+        "privacy": "https://datenschutz.newname.de/",
+        "legal": "https://impressum.newname.de/",
+        "terms": "https://agb.newname.de/",
+    }
+
+
+def consent_run(hosts: list[str], cookies: list[str], html: str = ""):
+    import json as jsonlib
+    from itertools import count
+    from types import SimpleNamespace
+
+    from agent.comply import consent_facts
+    from agent.factbook import FactBook
+
+    reported = []
+    numbers = count(1)
+    fetched = SimpleNamespace(ok=True, text=html)
+    ctx = SimpleNamespace(
+        site=SimpleNamespace(fetch=lambda url: fetched),
+        store=SimpleNamespace(put=lambda url, text: None),
+        next_id=lambda prefix: f"{prefix}{next(numbers)}",
+        handle=SimpleNamespace(emit=lambda kind, payload: None),
+        report=reported.append,
+    )
+    book = FactBook(ctx, "comply")
+    page = Page(
+        url="https://vendor.com/",
+        final_url="https://vendor.com/",
+        meta={"pre_consent_hosts": jsonlib.dumps(hosts), "pre_consent_cookies": jsonlib.dumps(cookies)},
+    )
+    consent_facts(ctx, book, page)
+    return book.signals, reported
+
+
+def test_consent_gap_needs_a_tracker_contacted_before_any_choice():
+    signals, reported = consent_run(
+        ["vendor.com", "fundingchoicesmessages.google.com", "pagead2.googlesyndication.com"], ["FCCDCF@vendor.com"]
+    )
+    assert signals == [] and reported[-1].state == "confirmed"
+
+    signals, reported = consent_run(["vendor.com"], [], '<script src="https://www.googletagmanager.com/gtm.js"></script>')
+    assert signals == [] and reported[-1].state == "confirmed"
+
+    signals, _ = consent_run(["vendor.com", "connect.facebook.net"], [])
+    assert [signal.statement for signal in signals] == [
+        "Before any cookie choice, the homepage contacts Meta Pixel, and no cookie-consent tool or reject option was detected"
+    ]
+
+    signals, _ = consent_run(["vendor.com"], ["_ga@vendor.com", "session@vendor.com"])
+    assert signals[0].statement == "The homepage sets tracking cookies (_ga) before the visitor makes any cookie choice"
