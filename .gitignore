@@ -13,3 +13,9 @@ frontend/test-results/
 frontend/playwright-report/
 *.tsbuildinfo
 PLAN.md
+
+# graphify: rebuilt per clone by its git hooks
+graphify-out/
+
+# Event data: Stackgini brief and labelled set stay inside the event (brief, fine print)
+/data/
