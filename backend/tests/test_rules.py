@@ -9,7 +9,7 @@ from agent.recipes import Task
 from agent.score import borderline, decision_for, points, reconcile, score
 from agent.verify import check_state, same_record
 from app import case_id, normalize_url, read_rows, sheet_row, write_sheet
-from models import AxisScore, Highlight, Page, Reason, Run, Signal, Source, Verdict
+from models import AxisScore, Highlight, Link, Page, Reason, Run, Signal, Source, Verdict
 from report import marker, readable
 from services.browser import quote_snippets
 from services.wayback import playable
@@ -438,3 +438,9 @@ def test_consent_gap_needs_a_tracker_contacted_before_any_choice():
 
     signals, _ = consent_run(["vendor.com"], ["_ga@vendor.com", "session@vendor.com"])
     assert signals[0].statement == "The homepage sets tracking cookies (_ga) before the visitor makes any cookie choice"
+
+
+def test_search_result_with_null_title_is_accepted():
+    source = Source(url="https://example.com", title=None, quote=None, kind="search")
+    link = Link(url="https://example.com", title=None)
+    assert source.title == source.quote == link.title == ""
