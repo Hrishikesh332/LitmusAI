@@ -13,6 +13,7 @@ frontend/test-results/
 frontend/playwright-report/
 *.tsbuildinfo
 PLAN.md
+.claude/
 
 # graphify: rebuilt per clone by its git hooks
 graphify-out/
