@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 AxisName = Literal["real", "alive", "trust"]
 Lens = Literal["product", "reputation", "security", "technology", "business"]
@@ -142,6 +142,12 @@ class Source(BaseModel):
     kind: SourceKind = "page"
     fetched_at: datetime = Field(default_factory=utc_now)
 
+    # Search APIs send "title": null for some results; a missing title must not end a run.
+    @field_validator("title", "quote", mode="before")
+    @classmethod
+    def blank_if_none(cls, value: str | None) -> str:
+        return value or ""
+
 
 class Signal(BaseModel):
     id: str
@@ -248,6 +254,11 @@ class Link(BaseModel):
     url: str
     title: str = ""
     favicon: str | None = None
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def blank_if_none(cls, value: str | None) -> str:
+        return value or ""
 
 
 class Step(BaseModel):
