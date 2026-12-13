@@ -29,8 +29,8 @@ CANCEL_POLL_SECONDS = 0.5
 WORKSPACE = settings.data_dir / "claude"
 CLI_PATH = Path(claude_agent_sdk.__file__).parent / "_bundled" / "claude"
 SIGN_IN_HINT = (
-    f'Claude Code is not signed in. Run `"{CLI_PATH}" setup-token`, then put the token in '
-    "backend/.env as CLAUDE_CODE_OAUTH_TOKEN and restart the backend."
+    "Claude is not signed in, or the key was rejected. In backend/.env set ANTHROPIC_API_KEY to an Anthropic API key, "
+    f'or run `"{CLI_PATH}" setup-token` and set CLAUDE_CODE_OAUTH_TOKEN to the token it prints. Then restart the backend.'
 )
 
 gate = threading.Semaphore(settings.model_concurrency)
@@ -77,7 +77,7 @@ def failure(text: str) -> Exception:
     lowered = text.lower()
     if re.search(r"(rate|usage|hour|weekly)[ -]limit", lowered):
         return ModelUnavailable(f"Claude Code hit its usage limit: {text[:200]}")
-    if "authenticate" in lowered or "login" in lowered or "sign in" in lowered:
+    if any(sign in lowered for sign in ("authenticate", "login", "sign in", "api key")):
         return NotSignedIn(SIGN_IN_HINT)
     return ModelUnavailable(f"Claude Code failed: {text[:300]}")
 

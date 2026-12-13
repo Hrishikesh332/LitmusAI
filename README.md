@@ -1,35 +1,20 @@
 # LitmusAI
 
-**Due diligence and compliance checks for software vendors, from one URL.**
+**Due diligence on a software vendor, from one URL.**
 
-Paste a vendor's website. LitmusAI reads the site, fact-checks every claim against independent sources, tests the site itself for security and compliance gaps, and returns a **Green, Yellow or Red** verdict that answers three questions:
+Paste a vendor's website. LitmusAI reads it, checks every claim against independent sources, tests the site for security and compliance gaps, and returns a **Green, Yellow or Red** verdict on three questions:
 
 > **Is it real? Is it alive? Is it secure and compliant?**
 
-Every reason in the verdict links to a source you can open and check: a page, a public record or an archived snapshot, with the exact quote shown.
+Every reason links to evidence you can open: a page, a public record or an archived snapshot, with the exact quote.
 
 ![LitmusAI checking a vendor end to end](docs/media/demo.gif)
 
-<sub>A full check of a vendor site, shown at 2× speed: live research trail, verdict with sourced flags, evidence viewer and the compliance checklist.</sub>
-
----
-
-## Why it exists
-
-Anything a vendor writes about itself is free to produce. A polished site, a logo wall and a "SOC 2" badge prove nothing on their own. The signals that still mean something either take time to build or need someone else to say them. LitmusAI weighs every finding by where it came from:
-
-| Tier | Source | Examples | Weight |
-|---|---|---|---|
-| T0 | The vendor's own site | "Trusted by Siemens", copyright year, dead links | Near zero as praise, strong when contradicted |
-| T1 | Time | Domain age, archive history, certificate history | Medium |
-| T2 | Third-party records | Company registers, marketplaces, GitHub, CVE and breach databases | Strong |
-| T3 | Independent people | Customers naming the vendor, journalism, community threads | Strongest |
-
-Two rules follow from this: **polish is not proof**, and **dated is not bad**. A contradicted claim weighs heavily; missing evidence only counts when the vendor claims scale.
+<sub>A full check at 2× speed: research trail, verdict, evidence viewer and compliance checklist.</sub>
 
 ## What you get
 
-- **A verdict**: Green, Yellow or Red, a 0–100 score, a confidence level and one plain sentence on what to do next.
+- **A verdict:** Green, Yellow or Red, a 0–100 score, a confidence level and one sentence on what to do next.
 - **Five lenses**, each with its own flag and action:
 
   | Lens | Question |
@@ -38,11 +23,25 @@ Two rules follow from this: **polish is not proof**, and **dated is not bad**. A
   | Reputation | What do independent people say, and is the proof real? |
   | Security | Is it safe with your data and systems? |
   | Technology | Is the stack current and supported? |
-  | Business | Who owns it, and will it last? (the lightest lens; funding never decides a verdict alone) |
+  | Business | Who owns it, and will it last? The lightest lens: funding never decides a verdict alone. |
 
-- **Security and compliance checks** run directly on the site: TLS, security headers, SPF/DMARC email authentication, privacy policy and legal notice, trackers firing before cookie consent, end-of-life software, plus every certification claim (SOC 2, ISO 27001) checked against independent sources.
-- **Evidence for every flag**: the quote, the source link, a Wayback snapshot and a screenshot crop with the point marked.
-- **A PDF report** and a **batch mode** that turns a sheet of URLs into a verdicts file.
+- **Site checks:** TLS, security headers, SPF and DMARC, privacy policy, legal notice, trackers that fire before cookie consent, and end-of-life software.
+- **Claim checks:** customers, numbers and certifications such as SOC 2 and ISO 27001, each searched on independent sources.
+- **Evidence for every flag:** the quote, the source link, a Wayback snapshot and a screenshot with the spot marked.
+- **A PDF report**, and a batch mode for a whole sheet of URLs.
+
+## How it judges
+
+Anything a vendor writes about itself is free to produce, so every finding is weighed by where it came from:
+
+| Source | Examples | Weight |
+|---|---|---|
+| The vendor's own site | "Trusted by Siemens", copyright year, dead links | Near zero as praise, strong when contradicted |
+| Time | Domain age, archive history, certificate history | Medium |
+| Third-party records | Company registers, marketplaces, GitHub, CVE and breach databases | Strong |
+| Independent people | Customers naming the vendor, journalism, community threads | Strongest |
+
+**Polish is not proof, and dated is not bad.** A contradicted claim weighs heavily. Missing evidence only counts when the vendor claims scale. The full rules are in [docs/flagging-framework.md](docs/flagging-framework.md).
 
 ## How it works
 
@@ -64,77 +63,59 @@ URL
  └─ Audit      a final fact-check of the verdict's wording
 ```
 
-The judge proposes and code disposes: a reason whose source does not actually say what the reason claims is dropped before the verdict is shown. The site is visited politely (robots.txt respected, one request per second, a hard request cap, cached).
+The judge proposes and code disposes: a reason whose source does not say what the reason claims is dropped before the verdict is shown. The vendor's site is visited politely: robots.txt is respected, requests are a second apart, capped at 40 and cached.
 
-## Stack
-
-| Part | Built with |
-|---|---|
-| Reasoning | Claude Opus 5.5 via the Claude Agent SDK, orchestrated with LangGraph |
-| Web research | Tavily (search, extract, map, crawl) |
-| Browser | Playwright for screenshots, DOM and product probes |
-| Vision | Claude for reading pages, Nebius-hosted Nemotron for pinning quotes on screenshots |
-| Records | RDAP, crt.sh, Wayback CDX, HIBP, NVD, endoflife.date |
-| Backend | Flask with server-sent events, `backend/` |
-| Frontend | Next.js 16, React 19, Tailwind 4, `frontend/` |
+Built with Claude Opus 5.5 through the Claude Agent SDK, LangGraph, Tavily, Playwright, Flask and Next.js 16. Records come from RDAP, crt.sh, the Wayback Machine, Have I Been Pwned, NVD and endoflife.date.
 
 ## Run it locally
 
-You need Python 3.12+, Node 20+, a Tavily key, a Claude login token (`claude setup-token`) and optionally a Nebius key.
+You need Python 3.12+, Node 20+ and these keys in `backend/.env`:
+
+| Variable | Needed | What it is |
+|---|---|---|
+| `TAVILY_API_KEY` | Yes | Tavily key for web research |
+| `ANTHROPIC_API_KEY` | One of these two | Anthropic API key, billed per use |
+| `CLAUDE_CODE_OAUTH_TOKEN` | One of these two | Claude subscription token, printed by `claude setup-token` |
+| `NEBIUS_API_KEY` | Optional | Marks the quoted spot on screenshots |
+
+Set only one of the two Claude variables. If both are set, the token is used.
 
 **Backend**
 
 ```bash
-cd backend && python -m venv .venv && source .venv/bin/activate
-```
-
-```bash
+cd backend
+python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt && playwright install chromium
-```
-
-```bash
-cp .env.example .env
-```
-
-Fill in `TAVILY_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` and `NEBIUS_API_KEY`, then start the API:
-
-```bash
+cp .env.example .env    # then add your keys
 flask --app app run --port 5001
 ```
 
-**Frontend**
+**Frontend**, in a second terminal
 
 ```bash
-cd frontend && npm install && cp .env.local.example .env.local
-```
-
-```bash
+cd frontend
+npm install && cp .env.local.example .env.local
 npm run dev
 ```
 
 Open <http://localhost:3000>, paste a vendor URL and press **Check**.
 
+> The API has no login or rate limit. Run it on your own machine, and add both before exposing it to a network.
+
 ## Batch mode
 
-Check a whole list of vendors from the command line. The input can be `.xlsx`, `.csv`, `.json` or `.txt`.
+Check a list of vendors from the command line. The input can be `.xlsx`, `.csv` or `.json` with a `url` column, or a `.txt` with one URL per line.
 
 ```bash
 flask --app app analyze cases.xlsx --out verdicts.json --workers 6
 ```
 
-It writes `verdicts.json`, `verdicts.xlsx` and `verdicts.csv` with `id, url, product, vendor, overall, green_flags, yellow_flags, red_flags, reasoning`, every flag carrying its source link. Re-running the same command redoes only unfinished cases.
-
-Two more commands help keep the agent honest:
+It writes `verdicts.json`, `verdicts.xlsx` and `verdicts.csv`, every flag with its source link. Running it again redoes only the unfinished cases.
 
 ```bash
-flask --app app evaluate labelled.json
+flask --app app evaluate labelled.json          # agreement with labelled cases
+flask --app app stability cases.xlsx --runs 3   # which findings hold across repeat runs
 ```
-
-```bash
-flask --app app stability cases.xlsx --runs 3
-```
-
-`evaluate` scores agreement against labelled cases and reports solid vendors marked Red and hollow vendors marked Green. `stability` runs the same case several times and shows which findings hold.
 
 ## API
 
@@ -157,9 +138,8 @@ backend/
 frontend/
   app/         the portal and the run page
   components/  research trail, scorecard, lenses, evidence viewer, checks
-docs/
-  flagging-framework.md   flags, impact levels and the verdict rule
-results/       verdicts from our batch runs
+docs/flagging-framework.md   flags, impact levels and the verdict rule
+results.csv                  our verdicts for the ten Stackgini challenge products
 ```
 
 ## Tests
@@ -169,9 +149,11 @@ cd backend && pytest
 ```
 
 ```bash
-cd frontend && npm run typecheck && npm run test:e2e
+cd frontend && npm run typecheck
 ```
+
+With both servers running, `npm run test:e2e` walks the portal in a browser.
 
 ---
 
-Built for Stackgini's **Agents with Taste** challenge. LitmusAI is a due-diligence aid: its verdicts point to evidence for a human to review, not a final decision.
+Built for Stackgini's **Agents with Taste** challenge. LitmusAI is a due-diligence aid: its verdicts point to evidence for a person to review, not a final decision.

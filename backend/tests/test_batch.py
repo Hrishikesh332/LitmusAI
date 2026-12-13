@@ -70,6 +70,9 @@ def test_no_model_call_starts_after_the_deadline():
 def test_limits_degrade_but_a_missing_sign_in_fails_loudly():
     assert isinstance(failure("You've hit your 5-hour limit"), ModelUnavailable)
     assert isinstance(failure("Invalid API key. Please run /login"), NotSignedIn)
+    rejected = failure("Invalid API key · Fix external API key")
+    assert isinstance(rejected, NotSignedIn)
+    assert "ANTHROPIC_API_KEY" in str(rejected)
 
 
 def test_rubric_fallback_is_marked_provisional():

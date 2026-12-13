@@ -8,7 +8,14 @@ BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 for blank in [
     name
-    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "TAVILY_API_KEY", "NEBIUS_API_KEY", "NEBIUS_BASE_URL", "NEBIUS_VISION_MODEL")
+    for name in (
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "TAVILY_API_KEY",
+        "NEBIUS_API_KEY",
+        "NEBIUS_BASE_URL",
+        "NEBIUS_VISION_MODEL",
+    )
     if os.environ.get(name) == ""
 ]:
     del os.environ[blank]
